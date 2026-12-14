@@ -8,9 +8,14 @@ Built with Bubble Tea & Lipgloss (Dracula-styled) — uses `lsd` icons/colors au
 
 ## Quick Install
 
-### Linux / macOS
+### Linux / macOS / Termux (Android) / BSD
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash
+```
+
+Auto-repair mode (**`--fix`** — installs missing deps, removes shadowed binaries, fixes Termux `$PREFIX/bin` & shell wrapper, and falls back to native Go build if needed):
+```bash
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --fix
 ```
 
 Optional installer flags:
@@ -18,15 +23,18 @@ Optional installer flags:
 # Install system-wide to /usr/local/bin (uses sudo)
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --usr
 
-# Install to a custom directory or specific version without touching shell rc
+# Install to a custom directory or build natively from source
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --dir ~/bin --no-shell-hook --version 2.0.0
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --from-source
 ```
 
-> `install.sh` installs the binary and adds the `nv()` shell wrapper (`nv --init bash|zsh`) so exiting `nv` changes your shell's working directory automatically. For Fish or PowerShell, run `nv --init fish` or `nv --init pwsh`.
+> `install.sh` installs the binary (to `$PREFIX/bin` on Termux or `~/.local/bin` elsewhere) and adds the `nv()` shell wrapper (`nv --init bash|zsh`) so exiting `nv` changes your shell's working directory automatically. For Fish or PowerShell, run `nv --init fish` or `nv --init pwsh`.
 
 ### Windows (PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1 | iex
+# Auto-repair mode:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1))) -Fix
 ```
 
 ### Build from Source (Go 1.24+)
@@ -43,7 +51,7 @@ nv --self-upgrade
 
 ## Highlights in v2
 
-- **Native Cross-Platform Go Binary**: Instant startup with prebuilt binaries for Linux, macOS, and Windows (`amd64` & `arm64`).
+- **Native Cross-Platform Go Binary (16 Targets)**: Instant startup with prebuilt static binaries for Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64`), Android/Termux (`arm64`, with `termux-open` & `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD, and NetBSD — plus automatic native source fallback in `install.sh`.
 - **Full Mouse & Dracula-Styled TUI**: Click breadcrumbs to jump up, click chevrons (`▾`/`▸`) to expand/collapse inline previews, click `[prev]`, `[.*]`, `[sort]`, and `[⚙]` header pills, double-click to open files, right-click or `Ctrl+Click` to copy paths, wheel scroll, and mouse back/forward history.
 - **Directory Preview Toggle (`p` / `[prev]` / `--no-preview`)**: Choose whether nested folder previews stay expanded or collapsed by default — works in both interactive TUI and static tree output.
 - **Interactive Settings Modal (`,` / `[⚙]`)**: Full mouse & keyboard configuration menu (directory previews, dotfiles, sort order, reverse sort, full listing, tree depth, print-on-exit, sudo elevation mode, plus one-click Reset Defaults).

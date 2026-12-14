@@ -19,6 +19,7 @@ type cliConfig struct {
 	ShowHelp         bool
 	ShowVersion      bool
 	SelfUpgrade      bool
+	NoMouse          bool
 	InitShell        string
 	ForceInteractive bool
 	ForcePrint       bool
@@ -67,6 +68,9 @@ func parseArgs(argv []string) (cliConfig, error) {
 		case "--self-upgrade":
 			cfg.SelfUpgrade = true
 			return cfg, nil
+		case "--no-mouse":
+			cfg.NoMouse = true
+			continue
 		case "--self-install", "--self-alias", "--self-unalias", "--self-uninstall":
 			return cfg, fmt.Errorf("%s is deprecated: use install.sh or `nv --init <bash|zsh|fish|pwsh>`", arg)
 		case "--init":
@@ -246,8 +250,13 @@ func initShellSnippet(shell string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash", "zsh":
 		return `nv() {
-  local tmp dir ret
-  tmp=$(mktemp) || return 1
+  local tmp dir ret tmpbase
+  tmpbase="${TMPDIR:-${PREFIX:+$PREFIX/tmp}}"
+  if [ -n "$tmpbase" ]; then
+    tmp=$(mktemp "$tmpbase/nv-dest.XXXXXX") || return 1
+  else
+    tmp=$(mktemp) || return 1
+  fi
 
   NV_DEST_FILE="$tmp" command nv "$@"
   ret=$?
@@ -383,6 +392,7 @@ Options:
       --no-preview         Keep directory previews collapsed by default
   -i, --interactive        Force interactive mode
   -p, --print              Force static print mode
+      --no-mouse           Disable terminal mouse reporting (mobile/SSH fallback)
       --init SHELL         Output shell integration function (bash, zsh, fish, pwsh)
       --self-upgrade       Download and install latest GitHub Release binary
   -v, --version            Show version
@@ -511,7 +521,11 @@ func main() {
 	}
 
 	model := NewModelWithPrefs(targetDir, opts, full, depth, dirPreview, prefs, saveFn)
-	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion())
+	progOpts := []tea.ProgramOption{tea.WithAltScreen()}
+	if !cfg.NoMouse {
+		progOpts = append(progOpts, tea.WithMouseAllMotion())
+	}
+	prog := tea.NewProgram(model, progOpts...)
 	finalAny, err := prog.Run()
 	finalModel, ok := finalAny.(Model)
 	if ok {

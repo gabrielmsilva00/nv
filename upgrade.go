@@ -109,18 +109,34 @@ func selfUpgrade(ctx context.Context, currentVersion string, out io.Writer) erro
 		ext = "zip"
 		binName = "nv.exe"
 	}
-	assetName := fmt.Sprintf("nv_%s_%s_%s.%s", latest, runtime.GOOS, runtime.GOARCH, ext)
-	var assetURL, checksumURL string
+	targetOS := runtime.GOOS
+	if targetOS == "linux" && (os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux")) && runtime.GOARCH == "arm64" {
+		targetOS = "android"
+	}
+	candidates := []string{fmt.Sprintf("nv_%s_%s_%s.%s", latest, targetOS, runtime.GOARCH, ext)}
+	if targetOS == "android" {
+		candidates = append(candidates, fmt.Sprintf("nv_%s_linux_%s.%s", latest, runtime.GOARCH, ext))
+	}
+	var assetName, assetURL, checksumURL string
 	for _, a := range rel.Assets {
-		switch a.Name {
-		case assetName:
-			assetURL = a.BrowserDownloadURL
-		case "checksums.txt":
+		if a.Name == "checksums.txt" {
 			checksumURL = a.BrowserDownloadURL
 		}
 	}
+	for _, cand := range candidates {
+		for _, a := range rel.Assets {
+			if a.Name == cand {
+				assetName = a.Name
+				assetURL = a.BrowserDownloadURL
+				break
+			}
+		}
+		if assetURL != "" {
+			break
+		}
+	}
 	if assetURL == "" {
-		return fmt.Errorf("release v%s does not provide asset %s", latest, assetName)
+		return fmt.Errorf("release v%s does not provide asset %s", latest, candidates[0])
 	}
 
 	fmt.Fprintf(out, "Downloading nv v%s (%s)...\n", latest, assetName)

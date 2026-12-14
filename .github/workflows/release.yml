@@ -17,20 +17,40 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build release archives
+      - name: Build multiplatform release archives (16 targets)
         shell: bash
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist/release
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+          TARGETS=(
+            linux/amd64
+            linux/arm64
+            linux/arm
+            linux/386
+            linux/riscv64
+            android/arm64
+            darwin/amd64
+            darwin/arm64
+            windows/amd64
+            windows/arm64
+            windows/386
+            freebsd/amd64
+            freebsd/arm64
+            openbsd/amd64
+            openbsd/arm64
+            netbsd/amd64
+          )
+          for target in "${TARGETS[@]}"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
             STAGE="dist/stage_${GOOS}_${GOARCH}"
             mkdir -p "$STAGE"
             BIN="nv"
             [[ "$GOOS" == "windows" ]] && BIN="nv.exe"
-            GOOS="$GOOS" GOARCH="$GOARCH" CGO_ENABLED=0 \
+            GOARM_VAL=""
+            [[ "$GOARCH" == "arm" ]] && GOARM_VAL="7"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" GOARM="$GOARM_VAL" \
               go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "$STAGE/$BIN" .
             cp LICENSE README.md "$STAGE/"
             if [[ "$GOOS" == "windows" ]]; then

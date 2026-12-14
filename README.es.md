@@ -8,9 +8,14 @@ Construido con Bubble Tea y Lipgloss (estilo Dracula) — utiliza iconos y color
 
 ## Instalación Rápida
 
-### Linux / macOS
+### Linux / macOS / Termux (Android) / BSD
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash
+```
+
+Modo de autorreparación (**`--fix`** — instala dependencias faltantes, limpia binarios en conflicto en el PATH, corrige `$PREFIX/bin` y el wrapper en Termux y compila nativamente en Go si es necesario):
+```bash
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --fix
 ```
 
 Opciones del instalador:
@@ -18,15 +23,18 @@ Opciones del instalador:
 # Instalar globalmente en /usr/local/bin (usa sudo)
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --usr
 
-# Directorio personalizado o versión específica sin modificar el shell rc
+# Directorio personalizado o compilación nativa desde el código fuente
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --dir ~/bin --no-shell-hook --version 2.0.0
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --from-source
 ```
 
-> `install.sh` instala el binario y agrega la función wrapper `nv()` (`nv --init bash|zsh`) para que al salir de `nv` tu shell cambie automáticamente al directorio elegido. Para Fish o PowerShell, ejecuta `nv --init fish` o `nv --init pwsh`.
+> `install.sh` instala el binario (en `$PREFIX/bin` en Termux o `~/.local/bin` en el resto) y agrega la función wrapper `nv()` (`nv --init bash|zsh`) para que al salir de `nv` tu shell cambie automáticamente al directorio elegido. Para Fish o PowerShell, ejecuta `nv --init fish` o `nv --init pwsh`.
 
 ### Windows (PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1 | iex
+# Modo autorreparación:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1))) -Fix
 ```
 
 ### Compilar desde el código fuente (Go 1.24+)
@@ -43,7 +51,7 @@ nv --self-upgrade
 
 ## Novedades de la v2
 
-- **Binario Nativo Multiplataforma en Go**: inicio instantáneo con binarios listos para Linux, macOS y Windows (`amd64` y `arm64`).
+- **Binario Nativo Multiplataforma en Go (16 destinos)**: inicio instantáneo con binarios estáticos listos para Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64`), Android/Termux (`arm64`, con `termux-open` y `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD y NetBSD — con compilación nativa automática de respaldo en `install.sh`.
 - **TUI estilo Dracula con Ratón Completo**: clic en breadcrumbs para subir niveles, clic en los chevrons (`▾`/`▸`) para plegar/desplegar vistas previas en línea, botones clicables `[prev]`, `[.*]`, `[sort]` y `[⚙]` en la cabecera, doble clic para abrir archivos, clic derecho o `Ctrl+Clic` para copiar rutas, rueda del ratón y botones atrás/adelante.
 - **Interruptor de Vista Previa de Directorios (`p` / `[prev]` / `--no-preview`)**: decide si las vistas previas de subcarpetas permanecen desplegadas o plegadas por defecto — tanto en TUI como en salida estática.
 - **Menú de Configuración Interactivo (`,` / `[⚙]`)**: modal navegable con ratón y teclado para ajustar vistas previas, archivos ocultos, ordenación, orden inverso, listado completo, profundidad, impresión al salir, modo de elevación `sudo` y restablecer valores predeterminados.

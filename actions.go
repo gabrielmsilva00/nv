@@ -25,11 +25,15 @@ func OpenWithSystem(path string) error {
 	case "windows":
 		cmd = exec.Command("cmd", "/c", "start", "", path)
 	default:
-		xdgOpen, err := exec.LookPath("xdg-open")
-		if err != nil {
-			return fmt.Errorf("xdg-open not found in PATH: %w", err)
+		if termuxOpen, err := exec.LookPath("termux-open"); err == nil {
+			cmd = exec.Command(termuxOpen, path)
+		} else {
+			xdgOpen, err := exec.LookPath("xdg-open")
+			if err != nil {
+				return fmt.Errorf("xdg-open/termux-open not found in PATH: %w", err)
+			}
+			cmd = exec.Command(xdgOpen, path)
 		}
-		cmd = exec.Command(xdgOpen, path)
 	}
 
 	cmd.Stdin = nil
@@ -67,6 +71,9 @@ func CopyToClipboard(text string) error {
 			return pipeClipboardCmd(ctx, clip, nil, text)
 		}
 	default:
+		if termuxClip, err := exec.LookPath("termux-clipboard-set"); err == nil {
+			return pipeClipboardCmd(ctx, termuxClip, nil, text)
+		}
 		if os.Getenv("WAYLAND_DISPLAY") != "" {
 			if wlCopy, err := exec.LookPath("wl-copy"); err == nil {
 				cmd := exec.CommandContext(ctx, wlCopy, "--", text)

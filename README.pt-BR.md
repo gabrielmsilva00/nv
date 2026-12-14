@@ -8,9 +8,14 @@ Construído com Bubble Tea e Lipgloss (estilo Dracula) — usa ícones e cores d
 
 ## Instalação Rápida
 
-### Linux / macOS
+### Linux / macOS / Termux (Android) / BSD
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash
+```
+
+Modo de auto-reparo (**`--fix`** — instala dependências faltantes, limpa binários antigos em conflito no PATH, corrige `$PREFIX/bin` e wrapper no Termux e compila nativamente em Go se necessário):
+```bash
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --fix
 ```
 
 Opções do instalador:
@@ -18,15 +23,18 @@ Opções do instalador:
 # Instalar globalmente em /usr/local/bin (usa sudo)
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --usr
 
-# Diretório customizado ou versão específica sem alterar o shell rc
+# Diretório customizado ou compilação nativa a partir do código-fonte
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --dir ~/bin --no-shell-hook --version 2.0.0
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --from-source
 ```
 
-> O `install.sh` instala o binário e adiciona a função wrapper `nv()` (`nv --init bash|zsh`) para que sair do `nv` faça `cd` automático no seu shell. Para Fish ou PowerShell, use `nv --init fish` ou `nv --init pwsh`.
+> O `install.sh` instala o binário (em `$PREFIX/bin` no Termux ou `~/.local/bin` nos demais) e adiciona a função wrapper `nv()` (`nv --init bash|zsh`) para que sair do `nv` faça `cd` automático no seu shell. Para Fish ou PowerShell, use `nv --init fish` ou `nv --init pwsh`.
 
 ### Windows (PowerShell)
 ```powershell
 irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1 | iex
+# Modo auto-reparo:
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1))) -Fix
 ```
 
 ### Compilar a partir do código-fonte (Go 1.24+)
@@ -43,7 +51,7 @@ nv --self-upgrade
 
 ## Novidades da v2
 
-- **Binário Nativo Cross-Platform em Go**: inicialização instantânea com binários prontos para Linux, macOS e Windows (`amd64` e `arm64`).
+- **Binário Nativo Cross-Platform em Go (16 alvos)**: inicialização instantânea com binários estáticos prontos para Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64`), Android/Termux (`arm64`, com `termux-open` e `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD e NetBSD — com fallback automático para compilação nativa no `install.sh`.
 - **TUI estilo Dracula com Mouse Completo**: clique nos breadcrumbs para voltar níveis, clique nos chevrons (`▾`/`▸`) para recolher/expandir previews inline, clique nos pills `[prev]`, `[.*]`, `[sort]` e `[⚙]` no cabeçalho, duplo clique para abrir arquivos, botão direito ou `Ctrl+Clique` para copiar caminhos, rolagem com scroll e botões voltar/avançar do mouse.
 - **Toggle de Preview de Diretórios (`p` / `[prev]` / `--no-preview`)**: escolha se os previews das subpastas ficam abertos ou recolhidos por padrão — funciona tanto na TUI quanto na saída estática.
 - **Menu de Configurações Interativo (`,` / `[⚙]`)**: modal navegável por mouse e teclado para ajustar previews, dotfiles, ordenação, ordem reversa, listagem completa, profundidade da árvore, impressão ao sair, modo de elevação `sudo` e reset para padrões.

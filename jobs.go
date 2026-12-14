@@ -190,8 +190,27 @@ func startJob(id int, command, dir string, now time.Time) (*job, error) {
 	return startJobExec(id, command, command, dir, now)
 }
 
+func createJobLogFile() (*os.File, error) {
+	if f, err := os.CreateTemp("", "nv-job-*.log"); err == nil {
+		return f, nil
+	}
+	if prefix := os.Getenv("PREFIX"); prefix != "" {
+		tmpDir := filepath.Join(prefix, "tmp")
+		_ = os.MkdirAll(tmpDir, 0o755)
+		if f, err := os.CreateTemp(tmpDir, "nv-job-*.log"); err == nil {
+			return f, nil
+		}
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil {
+		tmpDir := filepath.Join(cacheDir, "nv", "tmp")
+		_ = os.MkdirAll(tmpDir, 0o755)
+		return os.CreateTemp(tmpDir, "nv-job-*.log")
+	}
+	return os.CreateTemp(".", ".nv-job-*.log")
+}
+
 func startJobExec(id int, displayCmd, execCmd, dir string, now time.Time) (*job, error) {
-	log, err := os.CreateTemp("", "nv-job-*.log")
+	log, err := createJobLogFile()
 	if err != nil {
 		return nil, err
 	}
