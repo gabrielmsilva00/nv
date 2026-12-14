@@ -1,84 +1,108 @@
-# nv - Enhanced File Navigation for the Terminal
+**English** · [Português](README.pt-BR.md) · [Español](README.es.md)
 
-`nv` is a smart wrapper for [lsd](https://github.com/lsd-rs/lsd) and `cd` that provides a cleaner, more structured view of your directories. It automatically balances the density of information displayed by capping sub-entries based on the contents of the current folder, ensuring you get a quick overview without being overwhelmed.
+# nv v2 — Terminal Directory Tree & Mouse-Navigable Explorer
 
-##### TLDR Install & Upgrade command:
+`nv` is a fast, native Go TUI and directory tree explorer for Linux, macOS, and Windows. Navigate folders with mouse or keyboard, preview nested directory trees inline, run background shell commands in any folder, and `cd` directly into your destination on exit.
+
+Built with Bubble Tea & Lipgloss (Dracula-styled) — uses `lsd` icons/colors automatically when installed, with a clean built-in fallback when `lsd` is absent.
+
+## Quick Install
+
+### Linux / macOS
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/nv | bash -s -- --self-install
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash
 ```
 
-![Example of nv in action](./assets/example.webp)
-
-It allows you to simultaneously navigate and list files in a tree-view format as you move through directories.
-
-## Features
-
-- **Smart Tree View**: Automatically limits deep directory listings to prevent terminal flooding.
-- **Dynamic Capping**: The number of sub-items shown is calculated based on the directory size.
-- **Clean Visuals**: Uses `lsd` for icons and colors, with custom tree formatting.
-- **Self-Management**: Built-in commands to install and upgrade itself.
-
-## Prerequisites
-
-- **[lsd](https://github.com/lsd-rs/lsd)**: Must be installed and available in your PATH.
-- **curl**: Required for self-installation and upgrades.
-
-## Installation
-
-You can install `nv` directly using curl:
-
+Optional installer flags:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/nv | bash -s -- --self-install
+# Install system-wide to /usr/local/bin (uses sudo)
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --usr
+
+# Install to a custom directory or specific version without touching shell rc
+curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash -s -- --dir ~/bin --no-shell-hook --version 2.0.0
 ```
 
-### Installation Options
-- `--local`: Install to `~/.local/bin` (default).
-- `--usr`: Install to `/usr/local/bin` (requires sudo).
-- `--root`: Install to `/root/.local/bin` (requires sudo).
+> `install.sh` installs the binary and adds the `nv()` shell wrapper (`nv --init bash|zsh`) so exiting `nv` changes your shell's working directory automatically. For Fish or PowerShell, run `nv --init fish` or `nv --init pwsh`.
 
-Example:
-```bash
-curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/nv | bash -s -- --self-install --usr
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.ps1 | iex
 ```
 
-## Usage
-
-After installing, restart your shell or run `source ~/.<shell>rc` (or the appropriate file for your shell) to apply the changes.
-
-Simply run `nv` in any directory:
-
+### Build from Source (Go 1.24+)
 ```bash
-nv
+git clone https://github.com/gabrielmsilva00/nv.git
+cd nv
+make install   # builds and installs to ~/.local/bin/nv
 ```
 
-### Options
-
-| Flag | Description |
-|------|-------------|
-| `-h`, `--help` | Show help message. |
-| `-a`, `-dt`, `--dotfiles` | Include hidden files (dotfiles) in the listing. |
-| `-f`, `--full` | Disable item capping and show the full tree. |
-| `-L`, `-t`, `--depth N` | Set the tree recursion depth (Default: 2). |
-| `-r`, `--reverse` | Reverse sort order. |
-| `-S` | Sort results by size. |
-| `-X` | Sort results by extension. |
-### Management Commands
-
-| Command | Description |
-|---------|-------------|
-| `--self-upgrade` | Update `nv` to the latest version. |
-| `--self-alias <file>` | Add the navigation alias to a specific RC file. |
-| `--self-unalias` | Remove `nv` aliases from all detected shell config files. |
-| `--self-uninstall` | Completely remove `nv` (binary and aliases). |
-
-## Self-Upgrade
-
-Keep `nv` up to date with a single command:
-
+### Self-Upgrade
 ```bash
 nv --self-upgrade
 ```
 
+## Highlights in v2
+
+- **Native Cross-Platform Go Binary**: Instant startup with prebuilt binaries for Linux, macOS, and Windows (`amd64` & `arm64`).
+- **Full Mouse & Dracula-Styled TUI**: Click breadcrumbs to jump up, click chevrons (`▾`/`▸`) to expand/collapse inline previews, click `[prev]`, `[.*]`, `[sort]`, and `[⚙]` header pills, double-click to open files, right-click or `Ctrl+Click` to copy paths, wheel scroll, and mouse back/forward history.
+- **Directory Preview Toggle (`p` / `[prev]` / `--no-preview`)**: Choose whether nested folder previews stay expanded or collapsed by default — works in both interactive TUI and static tree output.
+- **Interactive Settings Modal (`,` / `[⚙]`)**: Full mouse & keyboard configuration menu (directory previews, dotfiles, sort order, reverse sort, full listing, tree depth, print-on-exit, sudo elevation mode, plus one-click Reset Defaults).
+- **Persistent User Preferences**: All toggles, sort choices, preview mode, settings, and shell command history are saved automatically to `~/.config/nv/config.json`. Explicit CLI flags override saved defaults for that run.
+- **Enhanced Command Prompt (`t`) & Background Jobs Panel**:
+  - Full cursor editing (`←`/`→`, `Home`/`End`, `Ctrl+A`/`E`, `Ctrl+←`/`→` word jump, `Backspace`/`Delete`, `Ctrl+W`/`U`/`K`).
+  - Persisted command history (`↑`/`↓` preserving your current draft).
+  - Smart `Tab` filename/directory completion in the current folder (auto-quoting names with spaces).
+  - `Ctrl+F` inserts the selected filename; `Ctrl+P` inserts the selected full path (shell-quoted).
+  - Live spinner & output tail in the Jobs Panel; click a job to view full logs (`less` or built-in scrollable log viewer); right-click to stop/dismiss; auto-reloads directory when a job finishes.
+- **Zero-Password Sudo Elevation**: Commands starting with `sudo ...` never read or store passwords inside `nv` — automatically resolves cached `sudo` ticket → `SUDO_ASKPASS` → native desktop Polkit dialog (`pkexec` preserving `cwd`, without leaving `nv`) → native `sudo -v` on `/dev/tty`.
+
+## Usage
+
+```bash
+nv                       # Open interactive explorer in current directory
+nv ~/projects            # Print tree and cd into ~/projects (instant mode)
+nv -i ~/projects         # Force interactive mode in ~/projects
+nv -p -a -S              # Static tree output with dotfiles sorted by size
+nv --no-preview          # Start with directory previews collapsed
+nv --init zsh            # Print shell integration function (bash, zsh, fish, pwsh)
+nv --self-upgrade        # Upgrade binary from GitHub Releases
+```
+
+### Interactive Controls
+| Input | Action |
+| --- | --- |
+| `↑`/`↓`, `j`/`k`, Wheel | Move selection / scroll (`g`/`G`, `PgUp`/`PgDn`) |
+| `Enter` / Click / Double-Click | Enter folder or open file with system default handler |
+| `Space` / `Tab` / Click `▾`/`▸` | Expand or collapse selected folder preview inline |
+| `←`/`→`, `h`/`l`, `Backspace` | Collapse/parent or expand/enter |
+| `[` / `]` / `Alt+←`/`→` / Side mouse | Directory history back / forward |
+| `p` / Click `[prev]` | Toggle default directory previews ON/OFF (persisted) |
+| `,` / Click `[⚙]` | Open interactive Settings modal |
+| `.` / `a` / Click `[.*]` | Toggle hidden files (persisted) |
+| `s` / `r` / Click `[sort]` | Cycle sort mode / reverse sort (right-click `[sort]` reverses) |
+| `/` | Live filter (`Enter` locks, `Esc` clears) |
+| `t` | Open command prompt in current directory (`↑↓` hist, `Tab` complete, `^F`/`^P` insert file/path) |
+| `y` / `Y` / Right-Click / `Alt+Click` | Copy absolute path / relative path |
+| `o` / Middle-Click | Open selected item via system default handler |
+| Click Job / `L` | View full job output (`less` or inline scrollable log modal) |
+| Right-Click Job | Stop running job / dismiss finished job |
+| `?` | Open Help overlay |
+| `q` / `Esc` | Quit, `cd` to current directory, and print tree (if enabled) |
+| `Ctrl+C` | Cancel without changing directory |
+
+## Preferences
+
+Saved automatically to `${NV_CONFIG_DIR:-${XDG_CONFIG_HOME:-~/.config}/nv}/config.json`. Explicit CLI flags (`-a`, `-S`, `-X`, `-r`, `-f`, `-L`, `--preview`, `--no-preview`) override saved preferences for that run.
+
+## Development
+
+```bash
+go vet ./...
+go test -race ./...
+make cross    # Cross-compile Linux, macOS, and Windows (amd64 + arm64)
+make install  # Build and install to ~/.local/bin/nv
+```
+
 ## License
 
-This project is licensed under the **Apache-2.0** License.
+Apache-2.0
