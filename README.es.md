@@ -8,7 +8,7 @@ Construido con Bubble Tea y Lipgloss (estilo Dracula) — utiliza iconos y color
 
 ## Instalación Rápida
 
-### Linux / macOS / Termux (Android) / BSD
+### Linux / Termux / macOS / BSD
 ```bash
 curl -fsSL https://raw.githubusercontent.com/gabrielmsilva00/nv/main/install.sh | bash
 ```
@@ -51,7 +51,7 @@ nv --self-upgrade
 
 ## Novedades de la v2
 
-- **Binario Nativo Multiplataforma en Go (16 destinos)**: inicio instantáneo con binarios estáticos listos para Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64`), Android/Termux (`arm64`, con `termux-open` y `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD y NetBSD — con compilación nativa automática de respaldo en `install.sh`.
+- **Binario Nativo Multiplataforma en Go (15 destinos)**: inicio instantáneo con binarios estáticos listos para Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64` — incluido Termux en ARM/x86, con `termux-open` y `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD y NetBSD — con compilación nativa automática de respaldo en `install.sh`.
 - **TUI estilo Dracula con Ratón Completo**: clic en breadcrumbs para subir niveles, clic en los chevrons (`▾`/`▸`) para plegar/desplegar vistas previas en línea, botones clicables `[prev]`, `[.*]`, `[sort]` y `[⚙]` en la cabecera, doble clic para abrir archivos, clic derecho o `Ctrl+Clic` para copiar rutas, rueda del ratón y botones atrás/adelante.
 - **Interruptor de Vista Previa de Directorios (`p` / `[prev]` / `--no-preview`)**: decide si las vistas previas de subcarpetas permanecen desplegadas o plegadas por defecto — tanto en TUI como en salida estática.
 - **Menú de Configuración Interactivo (`,` / `[⚙]`)**: modal navegable con ratón y teclado para ajustar vistas previas, archivos ocultos, ordenación, orden inverso, listado completo, profundidad, impresión al salir, modo de elevación `sudo` y restablecer valores predeterminados.

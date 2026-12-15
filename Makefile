@@ -1,4 +1,4 @@
-VERSION ?= 2.0.0
+VERSION ?= 2.1.1
 LDFLAGS := -s -w -X main.version=$(VERSION)
 PREFIX  ?= $(HOME)/.local/bin
 
@@ -28,7 +28,6 @@ cross:
 	CGO_ENABLED=0 GOOS=linux   GOARCH=arm   GOARM=7  go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_linux_arm .
 	CGO_ENABLED=0 GOOS=linux   GOARCH=386            go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_linux_386 .
 	CGO_ENABLED=0 GOOS=linux   GOARCH=riscv64        go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_linux_riscv64 .
-	CGO_ENABLED=0 GOOS=android GOARCH=arm64          go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_android_arm64 .
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64          go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_darwin_amd64 .
 	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64          go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_darwin_arm64 .
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64          go build -trimpath -ldflags "$(LDFLAGS)" -o dist/nv_windows_amd64.exe .

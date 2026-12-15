@@ -13,7 +13,7 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-var version = "2.0.0"
+var version = "2.1.1"
 
 type cliConfig struct {
 	ShowHelp         bool

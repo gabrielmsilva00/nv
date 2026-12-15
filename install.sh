@@ -98,7 +98,7 @@ detect_env() {
 
     if [[ -n "${TERMUX_VERSION:-}" || "${PREFIX:-}" == *com.termux* || "$uname_o" == "Android" ]]; then
         ENV_TYPE="termux"
-        OS="android"
+        OS="linux"
         NEED_SUDO=false
         if [[ "$INSTALL_DIR_EXPLICIT" == false ]]; then
             INSTALL_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
@@ -252,45 +252,37 @@ install_binary() {
 
 try_prebuilt_install() {
     local tmp_dir="$1"
-    local -a candidates=("${TOOL}_${VERSION}_${OS}_${ARCH}.tar.gz")
-    if [[ "$OS" == "android" ]]; then
-        candidates+=("${TOOL}_${VERSION}_linux_${ARCH}.tar.gz")
-    fi
-
+    local archive="${TOOL}_${VERSION}_${OS}_${ARCH}.tar.gz"
     local base_url="https://github.com/$REPO/releases/download/v${VERSION}"
     download "$base_url/checksums.txt" "$tmp_dir/checksums.txt" 2>/dev/null || return 1
 
-    local archive expected actual
-    for archive in "${candidates[@]}"; do
-        expected=$(awk -v f="$archive" '$2 == f || $2 == "*"f {print $1; exit}' "$tmp_dir/checksums.txt")
-        [[ -n "$expected" ]] || continue
+    local expected actual
+    expected=$(awk -v f="$archive" '$2 == f || $2 == "*"f {print $1; exit}' "$tmp_dir/checksums.txt")
+    [[ -n "$expected" ]] || return 1
 
-        info "Downloading $archive..."
-        if ! download "$base_url/$archive" "$tmp_dir/$archive" 2>/dev/null; then
-            continue
-        fi
+    info "Downloading $archive..."
+    download "$base_url/$archive" "$tmp_dir/$archive" 2>/dev/null || return 1
 
-        if command -v sha256sum >/dev/null 2>&1; then
-            actual=$(sha256sum "$tmp_dir/$archive" | awk '{print $1}')
-        elif command -v shasum >/dev/null 2>&1; then
-            actual=$(shasum -a 256 "$tmp_dir/$archive" | awk '{print $1}')
-        else
-            warn "sha256sum/shasum not found; skipping checksum check."
-            actual="$expected"
-        fi
-        [[ "$actual" == "$expected" ]] || die "SHA-256 checksum mismatch for $archive"
-        ok "Verified SHA-256 checksum ($archive)"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$tmp_dir/$archive" | awk '{print $1}')
+    elif command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$tmp_dir/$archive" | awk '{print $1}')
+    else
+        warn "sha256sum/shasum not found; skipping checksum check."
+        actual="$expected"
+    fi
+    [[ "$actual" == "$expected" ]] || die "SHA-256 checksum mismatch for $archive"
+    ok "Verified SHA-256 checksum ($archive)"
 
-        rm -rf "$tmp_dir/unpack" && mkdir -p "$tmp_dir/unpack"
-        tar -xzf "$tmp_dir/$archive" -C "$tmp_dir/unpack"
-        [[ -f "$tmp_dir/unpack/$TOOL" ]] || continue
-        install_binary "$tmp_dir/unpack/$TOOL"
+    rm -rf "$tmp_dir/unpack" && mkdir -p "$tmp_dir/unpack"
+    tar -xzf "$tmp_dir/$archive" -C "$tmp_dir/unpack"
+    [[ -f "$tmp_dir/unpack/$TOOL" ]] || return 1
+    install_binary "$tmp_dir/unpack/$TOOL"
 
-        if "$INSTALL_DIR/$TOOL" --version >/dev/null 2>&1; then
-            return 0
-        fi
-        warn "Prebuilt binary ($archive) failed smoke test on this host; trying fallback..."
-    done
+    if "$INSTALL_DIR/$TOOL" --version >/dev/null 2>&1; then
+        return 0
+    fi
+    warn "Prebuilt binary ($archive) failed smoke test on this host; trying native Go build..."
     return 1
 }
 
