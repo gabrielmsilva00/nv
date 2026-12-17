@@ -51,7 +51,7 @@ nv --self-upgrade
 
 ## Highlights in v2
 
-- **Native Cross-Platform Go Binary (15 Targets)**: Instant startup with prebuilt static binaries for Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64` — including Termux on ARM/x86, with `termux-open` & `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD, and NetBSD — plus automatic native source fallback in `install.sh`.
+- **Native Cross-Platform Go Binary (16 Targets)**: Instant startup with prebuilt static binaries for Linux (`amd64`/`arm64`/`arm`/`386`/`riscv64`), Android/Termux (`android/arm64`, required by Android seccomp, with `termux-open` & `termux-clipboard-set`), macOS (`amd64`/`arm64`), Windows (`amd64`/`arm64`/`386`), FreeBSD, OpenBSD, and NetBSD — plus automatic native source fallback in `install.sh`.
 - **Full Mouse & Dracula-Styled TUI**: Click breadcrumbs to jump up, click chevrons (`▾`/`▸`) to expand/collapse inline previews, click `[prev]`, `[.*]`, `[sort]`, and `[⚙]` header pills, double-click to open files, right-click or `Ctrl+Click` to copy paths, wheel scroll, and mouse back/forward history.
 - **Directory Preview Toggle (`p` / `[prev]` / `--no-preview`)**: Choose whether nested folder previews stay expanded or collapsed by default — works in both interactive TUI and static tree output.
 - **Interactive Settings Modal (`,` / `[⚙]`)**: Full mouse & keyboard configuration menu (directory previews, dotfiles, sort order, reverse sort, full listing, tree depth, print-on-exit, sudo elevation mode, plus one-click Reset Defaults).

@@ -110,8 +110,9 @@ func selfUpgrade(ctx context.Context, currentVersion string, out io.Writer) erro
 		binName = "nv.exe"
 	}
 	targetOS := runtime.GOOS
-	if targetOS == "android" {
-		targetOS = "linux"
+	if os.Getenv("TERMUX_VERSION") != "" || strings.Contains(os.Getenv("PREFIX"), "com.termux") {
+		// Android seccomp kills GOOS=linux faccessat2 (SIGSYS); always use android builds on Termux.
+		targetOS = "android"
 	}
 	assetName := fmt.Sprintf("nv_%s_%s_%s.%s", latest, targetOS, runtime.GOARCH, ext)
 	var assetURL, checksumURL string

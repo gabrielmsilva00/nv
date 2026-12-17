@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,49 +289,56 @@ func rowScreenY(m Model, rowIdx int) int {
 	return m.headerLines() + (rowIdx - m.offset)
 }
 
+func tapMouse(m *Model, x, y int) tea.Cmd {
+	res, cmd1 := m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, cmd2 := m.Update(tea.MouseMsg{X: x, Y: y, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if cmd2 != nil {
+		return cmd2
+	}
+	return cmd1
+}
+
 func TestTUIMouseNavigationAndActions(t *testing.T) {
 	root, subDir, nestedDir, fileA := setupTestTree(t)
 	m, opened, copied, now := newTestModel(t, root)
 
-	// 1. Single click selects notes.md, double-click opens via xdg-open without exiting.
+	// 1. Single tap selects notes.md, double-tap opens via xdg-open without exiting.
 	fileIdx := findRowIndex(*m, RowEntry, fileA)
 	if fileIdx < 0 {
 		t.Fatalf("fileA row not found in %+v", m.rows)
 	}
 	yFile := rowScreenY(*m, fileIdx)
 
-	res, _ := m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 10, yFile)
 	if m.cursor != fileIdx || len(*opened) != 0 {
 		t.Fatalf("single click failed: cursor=%d want=%d opened=%v", m.cursor, fileIdx, *opened)
 	}
 
-	// Second click within 400ms -> opens file!
+	// Second tap within 400ms -> opens file!
 	*now = now.Add(150 * time.Millisecond)
-	res, _ = m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 10, yFile)
 	if len(*opened) != 1 || (*opened)[0] != fileA {
 		t.Fatalf("double-click open failed: opened=%v, want=[%s]", *opened, fileA)
 	}
 
-	// Third click immediately -> must NOT trigger another open (triple-click debounce).
+	// Third tap immediately -> must NOT trigger another open (triple-click debounce).
 	*now = now.Add(100 * time.Millisecond)
-	res, _ = m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 10, yFile)
 	if len(*opened) != 1 {
 		t.Fatalf("triple-click should not open again, opened=%v", *opened)
 	}
 
-	// Click >400ms later -> single-click only, does NOT open.
+	// Tap >400ms later -> single-tap only, does NOT open.
 	*now = now.Add(500 * time.Millisecond)
-	res, _ = m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 10, yFile)
 	if len(*opened) != 1 {
 		t.Fatalf("slow second click should not open, opened=%v", *opened)
 	}
 
 	// 2. Ctrl + Left-Click copies absolute path.
-	res, _ = m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, Ctrl: true})
+	res, _ := m.Update(tea.MouseMsg{X: 10, Y: yFile, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, Ctrl: true})
 	*m = res.(Model)
 	if len(*copied) != 1 || (*copied)[0] != fileA {
 		t.Fatalf("ctrl+click copy failed: copied=%v", *copied)
@@ -357,13 +365,12 @@ func TestTUIMouseNavigationAndActions(t *testing.T) {
 		t.Fatalf("middle-click open failed: opened=%v", *opened)
 	}
 
-	// 6. Click RowMore ("... (N more)") expands subDir inline.
+	// 6. Tap RowMore ("... (N more)") expands subDir inline.
 	moreIdx := findRowIndex(*m, RowMore, subDir+"#more")
 	if moreIdx < 0 {
 		t.Fatalf("expected RowMore under %s", subDir)
 	}
-	res, _ = m.Update(tea.MouseMsg{X: 10, Y: rowScreenY(*m, moreIdx), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 10, rowScreenY(*m, moreIdx))
 	if m.expandState[subDir] != expandFull {
 		t.Fatalf("expected RowMore click to expandFull")
 	}
@@ -371,27 +378,24 @@ func TestTUIMouseNavigationAndActions(t *testing.T) {
 		t.Fatalf("expected RowMore to disappear after full expansion")
 	}
 
-	// 7. Click chevron collapses subDir, then click chevron again re-expands it.
+	// 7. Tap chevron collapses subDir, then tap chevron again re-expands it.
 	dirIdx := findRowIndex(*m, RowEntry, subDir)
 	chevronX := m.rows[dirIdx].ChevronEndX - 1
-	res, _ = m.Update(tea.MouseMsg{X: chevronX, Y: rowScreenY(*m, dirIdx), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, chevronX, rowScreenY(*m, dirIdx))
 	if m.expandState[subDir] != expandCollapsed {
 		t.Fatalf("expected chevron click to collapse dir, state=%v", m.expandState[subDir])
 	}
-	res, _ = m.Update(tea.MouseMsg{X: chevronX, Y: rowScreenY(*m, dirIdx), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, chevronX, rowScreenY(*m, dirIdx))
 	if m.expandState[subDir] == expandCollapsed {
 		t.Fatalf("expected second chevron click to expand dir")
 	}
 
-	// 8. Single click on a depth-1 nested dir enters it directly.
+	// 8. Single tap on a depth-1 nested dir enters it directly.
 	nestedIdx := findRowIndex(*m, RowEntry, nestedDir)
 	if nestedIdx < 0 {
 		t.Fatalf("expected depth-1 nestedDir row to be visible")
 	}
-	res, _ = m.Update(tea.MouseMsg{X: 16, Y: rowScreenY(*m, nestedIdx), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
-	*m = res.(Model)
+	tapMouse(m, 16, rowScreenY(*m, nestedIdx))
 	if m.cwd != nestedDir {
 		t.Fatalf("single click depth-1 dir failed: cwd=%s want=%s", m.cwd, nestedDir)
 	}
@@ -436,6 +440,8 @@ func TestTUIMouseNavigationAndActions(t *testing.T) {
 func TestTUIKeyboardFilterWheelAndExit(t *testing.T) {
 	root, subDir, _, fileA := setupTestTree(t)
 	m, _, _, _ := newTestModel(t, root)
+	// Test Shortcut / Nav mode explicitly (Search-First default has its own suite below).
+	m.searchFirst = false
 
 	// Filter with '/' + "notes"
 	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
@@ -538,17 +544,22 @@ func TestViewRendersFullFrame(t *testing.T) {
 		}
 	}
 
-	// Narrow terminal: hints wrap onto more lines instead of being truncated.
-	res, _ := m.Update(tea.WindowSizeMsg{Width: 24, Height: 20})
+	// Narrow mobile viewport: compact toolbar + bounded 2-line clickable footer, zero overflow.
+	res, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
 	*m = res.(Model)
 	lines = strings.Split(ansi.Strip(m.View()), "\n")
 	frame = strings.Join(lines, "\n")
-	if len(lines) != 20 || m.footerLines() < 3 {
-		t.Fatalf("expected wrapped hints in a 20-line frame, got %d lines, footer=%d", len(lines), m.footerLines())
+	if len(lines) != 20 || m.footerLines() != 2 || !m.showToolbar() {
+		t.Fatalf("expected 20-line mobile frame with toolbar and 2-line footer, got %d lines, footer=%d, toolbar=%v", len(lines), m.footerLines(), m.showToolbar())
 	}
-	for _, h := range footerHints {
-		if !strings.Contains(frame, h[0]+" "+h[1]) {
-			t.Fatalf("wrapped hints missing %q:\n%s", h[0]+" "+h[1], frame)
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w != 40 {
+			t.Fatalf("mobile line %d width %d, want 40: %q", i, w, l)
+		}
+	}
+	for _, want := range []string{"[/]", "[$]", "[.*]", "[Copy]", "[⚙]", "[✓]"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("mobile view missing touch control %q:\n%s", want, frame)
 		}
 	}
 }
@@ -575,7 +586,7 @@ func feedJobDone(t *testing.T, m *Model, cmd tea.Cmd) {
 }
 
 func typeCommand(m *Model, command string) tea.Cmd {
-	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	*m = res.(Model)
 	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(command)})
 	*m = res.(Model)
@@ -765,11 +776,11 @@ func TestDirPreviewToggleAndSettingsModal(t *testing.T) {
 		t.Fatal("expected inside.txt preview initially when DirPreview is ON")
 	}
 
-	// Press 'p' to toggle DirPreview OFF -> collapses folder preview and persists.
-	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	// Press Ctrl+P to toggle DirPreview OFF -> collapses folder preview and persists.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	m = res.(Model)
 	if m.dirPreview || strings.Contains(ansi.Strip(m.View()), "inside.txt") {
-		t.Fatalf("expected folder previews collapsed after 'p', dirPreview=%v", m.dirPreview)
+		t.Fatalf("expected folder previews collapsed after Ctrl+P, dirPreview=%v", m.dirPreview)
 	}
 	if len(saved) == 0 || saved[len(saved)-1].DirPreview {
 		t.Fatalf("expected DirPreview=false persisted, got %+v", saved)
@@ -784,14 +795,14 @@ func TestDirPreviewToggleAndSettingsModal(t *testing.T) {
 		t.Fatalf("static tree with dirPreview=false should not include nested files:\n%s", staticBuf.String())
 	}
 
-	// Open Settings modal with ',' and click row 0 (Directory Previews) to turn it back ON.
-	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(",")})
+	// Open Settings modal with F10 and click row 3 (Directory Previews) to turn it back ON.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyF10})
 	m = res.(Model)
 	if m.modal != modalSettings {
 		t.Fatalf("expected modalSettings, got %v", m.modal)
 	}
 	spec := m.computeModalSpec()
-	res, _ = m.Update(tea.MouseMsg{X: spec.boxX + 6, Y: spec.contentY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	res, _ = m.Update(tea.MouseMsg{X: spec.boxX + 6, Y: spec.contentY + 3, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
 	m = res.(Model)
 	if !m.dirPreview {
 		t.Fatal("clicking Directory Previews row should toggle it back ON")
@@ -809,8 +820,8 @@ func TestEnhancedCommandPromptEditingHistoryAndCompletion(t *testing.T) {
 	m, _, _, _ := newTestModel(t, root)
 	m.cmdHistory = []string{"echo first", "echo second"}
 
-	// Open prompt via 't', type "echo world", move left 5, insert "hello ".
-	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	// Open prompt via Ctrl+G, type "echo world", move left 5, insert "hello ".
+	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
 	*m = res.(Model)
 	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("echo world")})
 	*m = res.(Model)
@@ -883,5 +894,384 @@ func TestInitSnippetsAndUpgradeChecksum(t *testing.T) {
 	}
 	if err := verifyChecksum([]byte("bad"), "nv_2.0.0_linux_amd64.tar.gz", txt); err == nil {
 		t.Fatal("expected checksum mismatch error")
+	}
+}
+
+func TestMultiViewportMatrixZeroOverflow(t *testing.T) {
+	root, _, _, _ := setupTestTree(t)
+	m, _, _, _ := newTestModel(t, root)
+	m.backStack = []string{filepath.Dir(root)}
+	m.jobs = []*job{
+		{id: 1, command: "echo hello world very long command line", dir: root, done: true, exitCode: 0, last: "hello world"},
+		{id: 2, command: "sleep 10", dir: root, done: false, started: time.Now()},
+	}
+	m.logJobID = 1
+	for i := 0; i < 40; i++ {
+		m.logLines = append(m.logLines, fmt.Sprintf("log output line %02d with extra detail for wrapping checks", i+1))
+	}
+
+	viewports := [][2]int{
+		{32, 10}, {36, 14}, {40, 20}, {48, 26},
+		{60, 18}, {72, 20}, {80, 24}, {100, 30}, {120, 36}, {180, 45},
+	}
+
+	assertExactFrame := func(label string, model Model, w, h int) {
+		t.Helper()
+		lines := strings.Split(ansi.Strip(model.View()), "\n")
+		if len(lines) != h {
+			t.Fatalf("%s at %dx%d: got %d lines, want %d", label, w, h, len(lines), h)
+		}
+		for i, l := range lines {
+			if lw := ansi.StringWidth(l); lw != w {
+				t.Fatalf("%s at %dx%d: line %d width %d != %d: %q", label, w, h, i, lw, w, l)
+			}
+		}
+	}
+
+	for _, vp := range viewports {
+		w, h := vp[0], vp[1]
+		res, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		*m = res.(Model)
+
+		// Main view
+		m.modal = modalNone
+		m.filterActive = false
+		m.filter = ""
+		m.cmdActive = false
+		assertExactFrame("main", *m, w, h)
+
+		// With filter active + long query + command prompt active
+		m.filterActive = true
+		m.filter = "very_long_filter_query_for_mobile_overflow_testing"
+		m.cmdActive = true
+		m.cmdInput = "echo this is a very long shell command typed on a phone screen"
+		m.cmdCursor = len([]rune(m.cmdInput))
+		assertExactFrame("filter+cmd", *m, w, h)
+		m.filterActive = false
+		m.filter = ""
+		m.cmdActive = false
+
+		// Every modal must stay strictly inside (w, h) with reachable buttons.
+		for _, mk := range []modalKind{modalSettings, modalHelp, modalLog} {
+			m.modal = mk
+			m.modalScroll = 0
+			m.logScroll = 0
+			spec := m.computeModalSpec()
+			if spec.boxW > w || spec.boxH > h || spec.boxY+spec.boxH > h {
+				t.Fatalf("modal %d at %dx%d overflowed: box=%dx%d at (%d,%d)", mk, w, h, spec.boxW, spec.boxH, spec.boxX, spec.boxY)
+			}
+			for bi, btn := range spec.buttons {
+				if btn.startX < 0 || btn.endX > w || spec.buttonsY+btn.row >= h {
+					t.Fatalf("modal %d btn %d out of bounds at %dx%d: x=[%d,%d) y=%d", mk, bi, w, h, btn.startX, btn.endX, spec.buttonsY+btn.row)
+				}
+			}
+			assertExactFrame(fmt.Sprintf("modal-%d", mk), *m, w, h)
+		}
+		m.modal = modalNone
+	}
+}
+
+func TestMobileTouchControlsAndDragScroll(t *testing.T) {
+	t.Setenv("SHELL", "sh")
+	root, subDir, _, fileA := setupTestTree(t)
+	m, opened, copied, _ := newTestModel(t, root)
+
+	// Switch to phone portrait viewport (40x18).
+	res, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 18})
+	*m = res.(Model)
+
+	findHit := func(hits []headerHit, kind headerHitKind) headerHit {
+		for _, h := range hits {
+			if h.Kind == kind {
+				return h
+			}
+		}
+		t.Fatalf("hit kind %d not found in %+v", kind, hits)
+		return headerHit{}
+	}
+
+	// 1. In Search-First mode, type directly into search -> tap [×] clears search.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("notes")})
+	*m = res.(Model)
+	if m.filter != "notes" {
+		t.Fatalf("Search-First typing should populate filter, got %q", m.filter)
+	}
+	_, fbHits := m.computeFilterBar()
+	clrHit := findHit(fbHits, hitFilterClear)
+	res, _ = m.Update(tea.MouseMsg{X: clrHit.StartX, Y: m.filterBarY(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.filter != "" {
+		t.Fatalf("tapping [×] on search bar should clear query, got filter=%q", m.filter)
+	}
+
+	// 2. Tap [⇅] on Touch Toolbar reverses sort without needing right-click.
+	_, tbHits := m.computeToolbar()
+	revHit := findHit(tbHits, hitReverse)
+	res, _ = m.Update(tea.MouseMsg{X: revHit.StartX, Y: m.toolbarY(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if !m.opts.Reverse {
+		t.Fatal("tapping [⇅] should toggle Reverse sort")
+	}
+
+	// 3. Select fileA, tap [Copy] and [Open] on clickable mobile footer (1-tap actions!).
+	fileIdx := findRowIndex(*m, RowEntry, fileA)
+	m.cursor = fileIdx
+	_, ftHits := m.computeFooterBar()
+	copyHit := findHit(ftHits, hitFooterCopy)
+	res, _ = m.Update(tea.MouseMsg{X: copyHit.StartX, Y: m.footerActionY(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if len(*copied) != 1 || (*copied)[0] != fileA {
+		t.Fatalf("tapping footer [Copy] failed: copied=%v", *copied)
+	}
+	openHit := findHit(ftHits, hitFooterOpen)
+	res, _ = m.Update(tea.MouseMsg{X: openHit.StartX, Y: m.footerActionY(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if len(*opened) != 1 || (*opened)[0] != fileA {
+		t.Fatalf("tapping footer [Open] failed: opened=%v", *opened)
+	}
+
+	// 4. Tap subDir (Press+Release), then tap [‹] history back button on header Row 0.
+	dirIdx := findRowIndex(*m, RowEntry, subDir)
+	tapMouse(m, 14, rowScreenY(*m, dirIdx))
+	if m.cwd != subDir {
+		t.Fatalf("expected cwd=%s, got %s", subDir, m.cwd)
+	}
+	backHit := findHit(m.headerHits, hitBack)
+	res, _ = m.Update(tea.MouseMsg{X: backHit.StartX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.cwd != root {
+		t.Fatalf("tapping [‹] back should return to %s, got %s", root, m.cwd)
+	}
+
+	// 5. Tap [$] -> type command -> tap [⏎] button to run -> tap job opens inline modalLog -> tap [×] dismisses job.
+	_, tbHits = m.computeToolbar()
+	runHit := findHit(tbHits, hitRun)
+	res, _ = m.Update(tea.MouseMsg{X: runHit.StartX, Y: m.toolbarY(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if !m.cmdActive {
+		t.Fatal("tapping [$] should open command prompt")
+	}
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("echo mobile")})
+	*m = res.(Model)
+	_, cmdHits := m.computeCmdBar()
+	execHit := findHit(cmdHits, hitCmdRun)
+	res, cmd := m.Update(tea.MouseMsg{X: execHit.StartX, Y: m.jobPanelTop(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	feedJobDone(t, m, cmd)
+	if len(m.jobs) != 1 {
+		t.Fatalf("expected 1 job after tapping [⏎], got %d", len(m.jobs))
+	}
+	// Tap job text on narrow screen -> inline modalLog (touch-friendly, not less!).
+	res, _ = m.Update(tea.MouseMsg{X: 2, Y: m.jobPanelTop(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.modal != modalLog {
+		t.Fatalf("tapping job on narrow viewport should open inline modalLog, got %v", m.modal)
+	}
+	// Tap [×] on modal title bar closes modal.
+	spec := m.computeModalSpec()
+	closeBtn := spec.titleHits[len(spec.titleHits)-1]
+	res, _ = m.Update(tea.MouseMsg{X: closeBtn.startX, Y: spec.titleY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.modal != modalNone {
+		t.Fatalf("tapping modal [×] should close modal, got %v", m.modal)
+	}
+	// Tap [×] action pill on job row dismisses job without right-click.
+	res, _ = m.Update(tea.MouseMsg{X: m.jobActionStartX() + 1, Y: m.jobPanelTop(), Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if len(m.jobs) != 0 {
+		t.Fatalf("tapping job [×] pill should dismiss job, got %d", len(m.jobs))
+	}
+
+	// 6. Help modal scrolling via [▼] touch button and touch-drag on 40x14.
+	res, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
+	*m = res.(Model)
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	*m = res.(Model)
+	spec = m.computeModalSpec()
+	if len(spec.titleHits) < 3 {
+		t.Fatalf("expected [▲] [▼] [×] title hits on overflowing help modal, got %+v", spec.titleHits)
+	}
+	downBtn := spec.titleHits[1]
+	res, _ = m.Update(tea.MouseMsg{X: downBtn.startX, Y: spec.titleY, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.modalScroll == 0 {
+		t.Fatal("tapping modal [▼] should scroll help modal down")
+	}
+	// Touch-drag up inside modal scrolls further down.
+	prevScroll := m.modalScroll
+	res, _ = m.Update(tea.MouseMsg{X: spec.boxX + 4, Y: spec.contentY + 2, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: spec.boxX + 4, Y: spec.contentY, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: spec.boxX + 4, Y: spec.contentY, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.modalScroll <= prevScroll {
+		t.Fatalf("touch-drag should scroll modal further down: prev=%d cur=%d", prevScroll, m.modalScroll)
+	}
+	m.closeModal()
+
+	// 7. Tap [✓] on header commits cwd and returns tea.Quit.
+	quitHit := findHit(m.headerHits, hitQuit)
+	res, quitCmd := m.Update(tea.MouseMsg{X: quitHit.StartX, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if !m.committed || quitCmd == nil {
+		t.Fatalf("tapping [✓] should commit and quit: committed=%v cmd=%v", m.committed, quitCmd)
+	}
+}
+
+func TestSearchFirstAndRecursiveSearch(t *testing.T) {
+	// Build a realistic repo tree 4 levels deep + heavy node_modules dir.
+	root := t.TempDir()
+	deepDir := filepath.Join(root, "src", "components", "button")
+	heavyDir := filepath.Join(root, "node_modules", "pkg")
+	if err := os.MkdirAll(deepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(heavyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deepFile := filepath.Join(deepDir, "modal.go")
+	heavyFile := filepath.Join(heavyDir, "modal.go")
+	if err := os.WriteFile(deepFile, []byte("package button"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(heavyFile, []byte("module"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify defaults: SearchFirst=true, SearchDepth=4, SearchSkipHeavy=true.
+	def := DefaultPrefs()
+	if !def.SearchFirst || def.SearchDepth != 4 || !def.SearchSkipHeavy {
+		t.Fatalf("unexpected defaults: %+v", def)
+	}
+
+	// CLI flag overrides for --nav-mode and --search-depth.
+	cfg, err := parseArgs([]string{"--nav-mode", "--search-depth", "6"})
+	if err != nil || !cfg.SearchFirstSet || cfg.SearchFirst || !cfg.SearchDepthSet || cfg.SearchDepth != 6 {
+		t.Fatalf("parseArgs search flags failed: cfg=%+v err=%v", cfg, err)
+	}
+
+	m, _, _, _ := newTestModel(t, root)
+	if !m.searchFirst || m.searchDepth != 4 {
+		t.Fatalf("expected SearchFirst=true and SearchDepth=4 by default, got %v / %d", m.searchFirst, m.searchDepth)
+	}
+
+	// Type "button modal" directly from repo root (no '/' required in Search-First!).
+	var walkCmd tea.Cmd
+	for _, r := range "button modal" {
+		var res tea.Model
+		var cmd tea.Cmd
+		if r == ' ' {
+			res, cmd = m.Update(tea.KeyMsg{Type: tea.KeySpace})
+		} else {
+			res, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		}
+		*m = res.(Model)
+		if cmd != nil && walkCmd == nil {
+			walkCmd = cmd
+		}
+	}
+	if walkCmd == nil {
+		t.Fatal("expected async recursive search walk command on first keystroke")
+	}
+	// Feed async recursive index back into model.
+	res, _ := m.Update(walkCmd())
+	*m = res.(Model)
+
+	if findRowIndex(*m, RowEntry, deepFile) < 0 {
+		t.Fatalf("recursive search missed %s; rows=%+v", deepFile, m.rows)
+	}
+	if findRowIndex(*m, RowEntry, heavyFile) >= 0 {
+		t.Fatalf("recursive search should skip node_modules by default; rows=%+v", m.rows)
+	}
+
+	// Alt+Enter jumps straight into the matched file's parent directory and selects it!
+	m.cursor = findRowIndex(*m, RowEntry, deepFile)
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter, Alt: true})
+	*m = res.(Model)
+	if m.cwd != deepDir {
+		t.Fatalf("Alt+Enter should jump to parent dir %s, got %s", deepDir, m.cwd)
+	}
+	if m.selectedRowPath() != deepFile {
+		t.Fatalf("expected %s selected after jumping to parent dir, got %s", deepFile, m.selectedRowPath())
+	}
+
+	// Alt+/ toggles cleanly between Search-First and Shortcut/Nav mode.
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}, Alt: true})
+	*m = res.(Model)
+	if m.searchFirst {
+		t.Fatal("Alt+/ should switch to Shortcut/Nav mode")
+	}
+	// Alt+D cycles search depth cleanly.
+	prevDepth := m.searchDepth
+	res, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}, Alt: true})
+	*m = res.(Model)
+	if m.searchDepth == prevDepth {
+		t.Fatalf("Alt+D should cycle search depth from %d", prevDepth)
+	}
+}
+
+func TestTouchDragOverDirsAndHorizontalSwipe(t *testing.T) {
+	// Directory containing ONLY 20 subdirectories (worst-case for touch-drag!).
+	root := t.TempDir()
+	for i := 0; i < 20; i++ {
+		if err := os.Mkdir(filepath.Join(root, fmt.Sprintf("dir_%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _, _, _ := newTestModel(t, root)
+	res, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	*m = res.(Model)
+
+	startCwd := m.cwd
+	topY := m.headerLines()
+
+	// Vertical touch-drag starting directly on a directory row MUST scroll without entering it!
+	res, _ = m.Update(tea.MouseMsg{X: 12, Y: topY + 4, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 12, Y: topY + 1, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 12, Y: topY + 1, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+
+	if m.cwd != startCwd {
+		t.Fatalf("vertical touch-drag over dir rows must NOT enter dir: cwd=%s want=%s", m.cwd, startCwd)
+	}
+	if m.offset == 0 {
+		t.Fatal("vertical touch-drag upward should scroll viewport offset > 0")
+	}
+
+	// Clean tap (Press+Release without drag) on dir_05 enters it.
+	targetDir := filepath.Join(root, "dir_05")
+	idx := findRowIndex(*m, RowEntry, targetDir)
+	if idx < 0 {
+		t.Fatalf("dir_05 not found")
+	}
+	m.offset = 0
+	tapMouse(m, 14, rowScreenY(*m, idx))
+	if m.cwd != targetDir {
+		t.Fatalf("tap on dir_05 should enter it: got %s", m.cwd)
+	}
+
+	// Horizontal swipe right -> History Back to root!
+	res, _ = m.Update(tea.MouseMsg{X: 10, Y: topY + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 20, Y: topY + 1, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 20, Y: topY + 1, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.cwd != root {
+		t.Fatalf("swipe right should navigate history back to %s, got %s", root, m.cwd)
+	}
+
+	// Horizontal swipe left -> History Forward back to dir_05!
+	res, _ = m.Update(tea.MouseMsg{X: 22, Y: topY + 1, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 10, Y: topY + 1, Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	res, _ = m.Update(tea.MouseMsg{X: 10, Y: topY + 1, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+	*m = res.(Model)
+	if m.cwd != targetDir {
+		t.Fatalf("swipe left should navigate history forward to %s, got %s", targetDir, m.cwd)
 	}
 }

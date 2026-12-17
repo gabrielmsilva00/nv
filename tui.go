@@ -23,7 +23,14 @@ const (
 	headerBgSeq   = "\x1b[48;2;40;42;54m" // #282A36
 	selectedBgSeq = "\x1b[48;2;68;71;90m" // #44475A
 	hoverBgSeq    = "\x1b[48;2;49;51;66m" // #313342
+	subBarBgSeq   = "\x1b[48;2;33;34;44m" // #21222C
 )
+
+func init() {
+	// Dracula palette uses explicit colors; skip termenv OSC 11 background query
+	// so late terminal responses never leak into filter or command input.
+	lipgloss.SetHasDarkBackground(true)
+}
 
 type dirExpandState int
 
@@ -66,7 +73,32 @@ const (
 	hitPreview
 	hitDotfiles
 	hitSort
+	hitReverse
 	hitSettings
+	hitBack
+	hitFwd
+	hitFilter
+	hitFilterClear
+	hitRun
+	hitHelp
+	hitQuit
+	hitCancel
+	hitFooterOpen
+	hitFooterCopy
+	hitFooterExpand
+	hitFooterGoDir
+	hitSearchDepth
+	hitCmdRun
+	hitCmdTab
+	hitCmdCancel
+)
+
+type dragRegion int
+
+const (
+	dragNone dragRegion = iota
+	dragList
+	dragModal
 )
 
 type headerHit struct {
@@ -87,17 +119,30 @@ type clearToastMsg struct {
 	id int
 }
 
+type searchIndexLoadedMsg struct {
+	gen       int
+	dir       string
+	depth     int
+	dotfiles  bool
+	skipHeavy bool
+	entries   []SearchEntry
+	truncated bool
+}
+
 // Model implements the interactive Bubble Tea file navigator.
 type Model struct {
-	cwd         string
-	startDir    string
-	opts        ListOptions
-	full        bool
-	depth       int
-	dirPreview  bool
-	printOnExit bool
-	authPref    string
-	savePrefs   func(Prefs) error
+	cwd             string
+	startDir        string
+	opts            ListOptions
+	full            bool
+	depth           int
+	dirPreview      bool
+	printOnExit     bool
+	authPref        string
+	searchFirst     bool
+	searchDepth     int
+	searchSkipHeavy bool
+	savePrefs       func(Prefs) error
 
 	entries     []Entry
 	children    map[string][]Entry
@@ -105,10 +150,30 @@ type Model struct {
 	expandState map[string]dirExpandState
 	rows        []TreeRow
 
-	cursor     int
-	offset     int
-	hoverRow   int
-	hoverCrumb int
+	searchGen            int
+	searchIndexing       bool
+	searchIndexDir       string
+	searchIndexDepth     int
+	searchIndexDotfiles  bool
+	searchIndexSkipHeavy bool
+	searchIndex          []SearchEntry
+	searchTruncated      bool
+	searchTotalMatches   int
+
+	cursor       int
+	offset       int
+	hoverRow     int
+	hoverCrumb   int
+	hoverToolbar int
+	hoverFooter  int
+
+	dragKind   dragRegion
+	dragStartX int
+	dragStartY int
+	dragLastY  int
+	dragMoved  bool
+	dragRowIdx int
+	dragPressX int
 
 	width  int
 	height int
@@ -152,6 +217,7 @@ type Model struct {
 	cmdDraft     string
 
 	modal         modalKind
+	modalScroll   int
 	settingsIdx   int
 	hoverModalRow int
 	hoverModalBtn int
@@ -160,6 +226,7 @@ type Model struct {
 	logScroll     int
 
 	listDirFn     func(string, ListOptions) ([]Entry, error)
+	walkSearchFn  func(context.Context, string, int, bool, bool) ([]SearchEntry, bool)
 	openFn        func(string) error
 	copyFn        func(string) error
 	nowFn         func() time.Time
@@ -219,33 +286,40 @@ func NewModelWithPrefs(startDir string, opts ListOptions, full bool, depth int, 
 	histCopy := append([]string(nil), prefs.CmdHistory...)
 
 	m := Model{
-		cwd:           absStart,
-		startDir:      absStart,
-		opts:          opts,
-		full:          full,
-		depth:         depth,
-		dirPreview:    dirPreview,
-		printOnExit:   prefs.PrintOnExit,
-		authPref:      authPref,
-		savePrefs:     saveFn,
-		children:      make(map[string][]Entry),
-		childErr:      make(map[string]error),
-		expandState:   make(map[string]dirExpandState),
-		hoverRow:      -1,
-		hoverCrumb:    -1,
-		hoverJobLine:  -1,
-		hoverModalRow: -1,
-		hoverModalBtn: -1,
-		cmdHistIdx:    -1,
-		cmdHistory:    histCopy,
-		width:         80,
-		height:        24,
-		listDirFn:     ListDir,
-		openFn:        OpenWithSystem,
-		copyFn:        CopyToClipboard,
-		nowFn:         time.Now,
-		privEnvFn:     detectPrivEnv,
-		sudoAskpassFn: runSudoAskpassValidate,
+		cwd:             absStart,
+		startDir:        absStart,
+		opts:            opts,
+		full:            full,
+		depth:           depth,
+		dirPreview:      dirPreview,
+		printOnExit:     prefs.PrintOnExit,
+		authPref:        authPref,
+		searchFirst:     prefs.SearchFirst,
+		searchDepth:     prefs.SearchDepth,
+		searchSkipHeavy: prefs.SearchSkipHeavy,
+		savePrefs:       saveFn,
+		children:        make(map[string][]Entry),
+		childErr:        make(map[string]error),
+		expandState:     make(map[string]dirExpandState),
+		hoverRow:        -1,
+		hoverCrumb:      -1,
+		hoverToolbar:    -1,
+		hoverFooter:     -1,
+		hoverJobLine:    -1,
+		hoverModalRow:   -1,
+		hoverModalBtn:   -1,
+		dragRowIdx:      -1,
+		cmdHistIdx:      -1,
+		cmdHistory:      histCopy,
+		width:           80,
+		height:          24,
+		listDirFn:       ListDir,
+		walkSearchFn:    WalkSearchIndex,
+		openFn:          OpenWithSystem,
+		copyFn:          CopyToClipboard,
+		nowFn:           time.Now,
+		privEnvFn:       detectPrivEnv,
+		sudoAskpassFn:   runSudoAskpassValidate,
 	}
 
 	_ = m.loadInitialDir()
@@ -257,16 +331,116 @@ func (m *Model) persistPrefs() {
 		return
 	}
 	_ = m.savePrefs(Prefs{
-		Dotfiles:    m.opts.Dotfiles,
-		SortBy:      m.opts.SortBy,
-		Reverse:     m.opts.Reverse,
-		DirPreview:  m.dirPreview,
-		Full:        m.full,
-		Depth:       m.depth,
-		PrintOnExit: m.printOnExit,
-		Auth:        m.authPref,
-		CmdHistory:  m.cmdHistory,
+		Dotfiles:        m.opts.Dotfiles,
+		SortBy:          m.opts.SortBy,
+		Reverse:         m.opts.Reverse,
+		DirPreview:      m.dirPreview,
+		Full:            m.full,
+		Depth:           m.depth,
+		PrintOnExit:     m.printOnExit,
+		Auth:            m.authPref,
+		SearchFirst:     m.searchFirst,
+		SearchDepth:     m.searchDepth,
+		SearchSkipHeavy: m.searchSkipHeavy,
+		CmdHistory:      m.cmdHistory,
 	})
+}
+
+func (m Model) hasValidSearchIndex() bool {
+	return m.searchIndexDir == m.cwd &&
+		m.searchIndexDepth == m.searchDepth &&
+		m.searchIndexDotfiles == m.opts.Dotfiles &&
+		m.searchIndexSkipHeavy == m.searchSkipHeavy
+}
+
+func (m *Model) invalidateSearchIndex() {
+	m.searchGen++
+	m.searchIndexing = false
+	m.searchIndexDir = ""
+	m.searchIndex = nil
+	m.searchTruncated = false
+}
+
+func (m *Model) ensureRecursiveSearchCmd() tea.Cmd {
+	if m.searchDepth <= 0 || strings.TrimSpace(m.filter) == "" {
+		return nil
+	}
+	if m.hasValidSearchIndex() || m.searchIndexing {
+		return nil
+	}
+	m.searchGen++
+	m.searchIndexing = true
+	gen := m.searchGen
+	dir := m.cwd
+	depth := m.searchDepth
+	dotfiles := m.opts.Dotfiles
+	skipHeavy := m.searchSkipHeavy
+	walkFn := m.walkSearchFn
+	if walkFn == nil {
+		walkFn = WalkSearchIndex
+	}
+	return func() tea.Msg {
+		entries, truncated := walkFn(nil, dir, depth, dotfiles, skipHeavy)
+		return searchIndexLoadedMsg{
+			gen:       gen,
+			dir:       dir,
+			depth:     depth,
+			dotfiles:  dotfiles,
+			skipHeavy: skipHeavy,
+			entries:   entries,
+			truncated: truncated,
+		}
+	}
+}
+
+func (m *Model) cycleSearchDepth(dir int) tea.Cmd {
+	steps := []int{0, 2, 4, 6, 8, 10}
+	curIdx := 0
+	for i, v := range steps {
+		if v == m.searchDepth {
+			curIdx = i
+			break
+		}
+		if v < m.searchDepth {
+			curIdx = i
+		}
+	}
+	next := (curIdx + dir + len(steps)) % len(steps)
+	m.searchDepth = steps[next]
+	m.persistPrefs()
+	m.invalidateSearchIndex()
+	m.rebuildRows()
+	m.ensureCursorVisible()
+	lbl := "local only"
+	if m.searchDepth > 0 {
+		lbl = fmt.Sprintf("depth %d", m.searchDepth)
+	}
+	return tea.Batch(m.ensureRecursiveSearchCmd(), m.showToast("Recursive search: "+lbl, false))
+}
+
+func (m *Model) toggleSearchFirst() tea.Cmd {
+	m.searchFirst = !m.searchFirst
+	if !m.searchFirst {
+		m.filterActive = false
+	}
+	m.persistPrefs()
+	m.ensureCursorVisible()
+	mode := "Shortcut / Nav"
+	if m.searchFirst {
+		mode = "Search-First"
+	}
+	return m.showToast("Input mode: "+mode, false)
+}
+
+func (m *Model) jumpToSelectedParent() tea.Cmd {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
+		return nil
+	}
+	row := m.rows[m.cursor]
+	if row.Kind != RowEntry || row.ParentDir == "" || row.ParentDir == m.cwd {
+		return nil
+	}
+	return m.navigateTo(row.ParentDir, true, row.Path)
 }
 
 func (m *Model) toggleDirPreview() tea.Cmd {
@@ -419,6 +593,7 @@ func (m *Model) loadSingleChildCmd(dirPath string) tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		prevTier := m.treeConnectorTier()
 		m.width = msg.Width
 		m.height = msg.Height
 		if m.width < 10 {
@@ -427,6 +602,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.height < 4 {
 			m.height = 4
 		}
+		if m.treeConnectorTier() != prevTier {
+			m.rebuildRows()
+		}
+		m.scrollJobs(0)
 		m.ensureCursorVisible()
 		m.rebuildHeaderLayout()
 		return m, nil
@@ -450,6 +629,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureCursorVisible()
 		m.metaCachePath = ""
 		m.refreshMetaCache()
+		return m, nil
+
+	case searchIndexLoadedMsg:
+		if msg.gen != m.searchGen || msg.dir != m.cwd {
+			return m, nil
+		}
+		m.searchIndexing = false
+		m.searchIndexDir = msg.dir
+		m.searchIndexDepth = msg.depth
+		m.searchIndexDotfiles = msg.dotfiles
+		m.searchIndexSkipHeavy = msg.skipHeavy
+		m.searchIndex = msg.entries
+		m.searchTruncated = msg.truncated
+		if strings.TrimSpace(m.filter) != "" {
+			prevPath := m.selectedRowPath()
+			m.rebuildRows()
+			if prevPath != "" {
+				m.restoreCursorByTarget(prevPath, RowEntry)
+			} else {
+				m.selectFirstEntry()
+			}
+			m.ensureCursorVisible()
+			m.metaCachePath = ""
+			m.refreshMetaCache()
+		}
 		return m, nil
 
 	case jobTickMsg:
@@ -543,25 +747,103 @@ func (m *Model) restoreCursorByTarget(path string, kind RowKind) {
 	}
 }
 
-func (m *Model) headerLines() int {
-	if m.filterActive || m.filter != "" {
+func (m Model) showToolbar() bool {
+	return m.width < 76 && m.height >= 9
+}
+
+func (m Model) showSearchBar() bool {
+	return m.searchFirst || m.filterActive || m.filter != ""
+}
+
+func (m Model) toolbarY() int {
+	if !m.showToolbar() {
+		return -1
+	}
+	return 1
+}
+
+func (m Model) filterBarY() int {
+	if !m.showSearchBar() {
+		return -1
+	}
+	if m.showToolbar() {
 		return 2
 	}
 	return 1
 }
 
-// footerHints are the shortcut legend; 󰍽 is a mouse click, ⌃ is Ctrl.
-// The full list lives in `nv --help`.
-var footerHints = [][2]string{
-	{"󰍽", "Navigate"},
-	{"󰍽²", "Open"},
-	{"⌃󰍽", "Copy path"},
-	{"/", "Filter"},
-	{"t", "Run"},
-	{"p", "Preview"},
-	{",", "Settings"},
-	{"q", "Quit"},
-	{"⌃C", "Cancel"},
+func (m *Model) headerLines() int {
+	n := 1
+	if m.showToolbar() {
+		n++
+	}
+	if m.showSearchBar() {
+		n++
+	}
+	return n
+}
+
+func (m Model) treeConnectorTier() int {
+	switch {
+	case m.width > 0 && m.width < 38:
+		return 2 // ultra-compact 2-col connectors ("├ ", "└ ", "│ ")
+	case m.width > 0 && m.width < 52:
+		return 1 // compact 3-col connectors ("├─ ", "└─ ", "│  ")
+	default:
+		return 0 // standard 4-col connectors ("├── ", "└── ", "│   ")
+	}
+}
+
+func (m Model) treeConnectors() (branch, last, subPipe, subSpace string) {
+	switch m.treeConnectorTier() {
+	case 2:
+		return "├ ", "└ ", "│ ", "  "
+	case 1:
+		return "├─ ", "└─ ", "│  ", "   "
+	default:
+		return "├── ", "└── ", "│   ", "    "
+	}
+}
+
+// isTerminalColorReport detects leaked OSC 10/11/12 color replies.
+func isTerminalColorReport(s string) bool {
+	return strings.Contains(s, ";rgb:") || strings.Contains(s, ";rgba:")
+}
+
+// tailWindow returns the rightmost runes of s fitting within maxCols, prefixed
+// with "…" when truncated, so live input cursors remain visible on narrow screens.
+func tailWindow(s string, maxCols int) string {
+	if maxCols <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= maxCols {
+		return s
+	}
+	if maxCols == 1 {
+		return "…"
+	}
+	runes := []rune(s)
+	budget := maxCols - 1
+	w := 0
+	start := len(runes)
+	for start > 0 {
+		rw := ansi.StringWidth(string(runes[start-1]))
+		if w+rw > budget {
+			break
+		}
+		w += rw
+		start--
+	}
+	return "…" + string(runes[start:])
+}
+
+// leftTruncatePath truncates a filesystem path from the left ("…/dir/file")
+// so narrow mobile footers always keep the basename visible.
+func leftTruncatePath(p string, maxCols int) string {
+	if maxCols <= 0 || ansi.StringWidth(p) <= maxCols {
+		return p
+	}
+	return tailWindow(p, maxCols)
 }
 
 // hintItem renders one legend entry: highlighted key followed by its label.
@@ -569,32 +851,18 @@ func hintItem(key, label string) string {
 	return styleHintKey.Render(key) + " " + styleHintBar.Render(label)
 }
 
-// hintLines word-wraps footerHints to the terminal width, never splitting an item.
-func (m *Model) hintLines() []string {
-	const sep = "   "
-	var lines []string
-	cur, curW := "", 0
-	for _, h := range footerHints {
-		w := ansi.StringWidth(h[0]) + 1 + ansi.StringWidth(h[1])
-		if curW > 0 && curW+len(sep)+w > m.width {
-			lines = append(lines, padLine(cur, m.width))
-			cur, curW = "", 0
-		}
-		if curW > 0 {
-			cur += sep
-			curW += len(sep)
-		}
-		cur += hintItem(h[0], h[1])
-		curW += w
-	}
-	return append(lines, padLine(cur, m.width))
-}
-
 func (m *Model) footerLines() int {
-	if m.height < 6 {
+	if m.height < 10 {
 		return 1
 	}
-	return 1 + len(m.hintLines())
+	return 2
+}
+
+func (m Model) footerActionY() int {
+	if m.height < 10 {
+		return -1
+	}
+	return m.height - 1
 }
 
 func (m *Model) listHeight() int {
@@ -709,6 +977,7 @@ func (m *Model) navigateTo(dir string, recordHistory bool, selectChild string) t
 	m.childErr = make(map[string]error)
 	m.filterActive = false
 	m.filter = ""
+	m.invalidateSearchIndex()
 	m.hoverRow = -1
 	m.hoverCrumb = -1
 	m.lastClickPath = ""
@@ -743,6 +1012,7 @@ func (m *Model) reloadCwdPreserveSelection() tea.Cmd {
 	m.entries = entries
 	m.children = make(map[string][]Entry)
 	m.childErr = make(map[string]error)
+	m.invalidateSearchIndex()
 	m.metaCachePath = ""
 	m.metaCacheText = ""
 	m.loadGen++
@@ -755,7 +1025,7 @@ func (m *Model) reloadCwdPreserveSelection() tea.Cmd {
 	m.ensureCursorVisible()
 	m.rebuildHeaderLayout()
 	m.refreshMetaCache()
-	return m.loadPendingChildrenCmd()
+	return tea.Batch(m.loadPendingChildrenCmd(), m.ensureRecursiveSearchCmd())
 }
 
 func (m *Model) goHistoryBack() tea.Cmd {
@@ -857,13 +1127,14 @@ func (m *Model) rebuildRows() {
 	}
 
 	sLim := AdaptiveSubLimit(len(m.entries))
+	branchConn, lastConn, subPipe, subSpace := m.treeConnectors()
 	for i, e := range m.entries {
 		isLast := i == len(m.entries)-1
-		conn := "├── "
-		subPrefix := "│   "
+		conn := branchConn
+		subPrefix := subPipe
 		if isLast {
-			conn = "└── "
-			subPrefix = "    "
+			conn = lastConn
+			subPrefix = subSpace
 		}
 
 		chevron := "  "
@@ -886,7 +1157,7 @@ func (m *Model) rebuildRows() {
 			Chevron:     chevron,
 			IsDir:       e.IsDir,
 			Depth:       0,
-			ChevronEndX: 2 + ansi.StringWidth(conn) + ansi.StringWidth(chevron),
+			ChevronEndX: maxInt(6, 2+ansi.StringWidth(conn)+ansi.StringWidth(chevron)),
 		})
 
 		if !e.IsDir {
@@ -902,7 +1173,7 @@ func (m *Model) rebuildRows() {
 			rows = append(rows, TreeRow{
 				Kind:      RowEmpty,
 				ParentDir: e.Path,
-				Prefix:    subPrefix + "└── ",
+				Prefix:    subPrefix + lastConn,
 				Display:   styleEmptyRow.Render("(unreadable)"),
 				Depth:     1,
 			})
@@ -921,9 +1192,9 @@ func (m *Model) rebuildRows() {
 		moreCount := len(sub) - dispCnt
 
 		for j := 0; j < dispCnt; j++ {
-			subConn := "├── "
+			subConn := branchConn
 			if j == dispCnt-1 && moreCount == 0 {
-				subConn = "└── "
+				subConn = lastConn
 			}
 			rows = append(rows, TreeRow{
 				Kind:      RowEntry,
@@ -942,7 +1213,7 @@ func (m *Model) rebuildRows() {
 				Kind:      RowMore,
 				Path:      e.Path + "#more",
 				ParentDir: e.Path,
-				Prefix:    subPrefix + "└── ",
+				Prefix:    subPrefix + lastConn,
 				Display:   styleMoreRow.Render(fmt.Sprintf("... (%d more)", moreCount)),
 				Depth:     1,
 				MoreCount: moreCount,
@@ -954,12 +1225,56 @@ func (m *Model) rebuildRows() {
 }
 
 func (m *Model) buildFilteredRows(q string) []TreeRow {
+	if m.searchDepth > 0 && m.hasValidSearchIndex() {
+		matches, total := RankSearchEntries(m.searchIndex, q, maxSearchResultRows)
+		m.searchTotalMatches = total
+		if len(matches) == 0 {
+			return []TreeRow{{
+				Kind:    RowEmpty,
+				Display: styleEmptyRow.Render(fmt.Sprintf("(no recursive matches for %q)", m.filter)),
+				Chevron: "  ",
+			}}
+		}
+		narrow := m.width > 0 && m.width < 56
+		rows := make([]TreeRow, 0, len(matches))
+		for _, mt := range matches {
+			e := mt.Entry
+			namePart := styleFooterPath.Render(e.Name)
+			if e.IsDir {
+				namePart = styleCrumb.Render(e.Name + "/")
+			}
+			relDir := filepath.ToSlash(filepath.Dir(e.RelPath))
+			disp := namePart
+			if relDir != "." && relDir != "" {
+				if narrow {
+					// On narrow mobile screens, lead with filename so it is never truncated off.
+					disp = namePart + " " + styleFooterMeta.Render(relDir)
+				} else {
+					disp = styleFooterMeta.Render(relDir+"/") + namePart
+				}
+			}
+			rows = append(rows, TreeRow{
+				Kind:      RowEntry,
+				Path:      e.Path,
+				ParentDir: e.ParentDir,
+				Name:      e.Name,
+				Display:   disp,
+				Prefix:    "",
+				Chevron:   "  ",
+				IsDir:     e.IsDir,
+				Depth:     e.Depth,
+			})
+		}
+		return rows
+	}
+
 	type matchedGroup struct {
 		entry    Entry
 		children []Entry
 	}
 
 	var matched []matchedGroup
+	localCount := 0
 	for _, e := range m.entries {
 		topMatch := strings.Contains(strings.ToLower(e.Name), q)
 		var subMatches []Entry
@@ -971,29 +1286,39 @@ func (m *Model) buildFilteredRows(q string) []TreeRow {
 			}
 		}
 		if topMatch || len(subMatches) > 0 {
+			if topMatch {
+				localCount++
+			}
+			localCount += len(subMatches)
 			matched = append(matched, matchedGroup{
 				entry:    e,
 				children: subMatches,
 			})
 		}
 	}
+	m.searchTotalMatches = localCount
 
 	if len(matched) == 0 {
+		msg := fmt.Sprintf("(no matches for %q)", m.filter)
+		if m.searchIndexing {
+			msg = fmt.Sprintf("(%s searching recursively for %q…)", spinnerFrames[m.spinnerIdx], m.filter)
+		}
 		return []TreeRow{{
 			Kind:    RowEmpty,
-			Display: styleEmptyRow.Render(fmt.Sprintf("(no matches for %q)", m.filter)),
+			Display: styleEmptyRow.Render(msg),
 			Chevron: "  ",
 		}}
 	}
 
 	var rows []TreeRow
+	branchConn, lastConn, subPipe, subSpace := m.treeConnectors()
 	for i, grp := range matched {
 		isLast := i == len(matched)-1
-		conn := "├── "
-		subPrefix := "│   "
+		conn := branchConn
+		subPrefix := subPipe
 		if isLast {
-			conn = "└── "
-			subPrefix = "    "
+			conn = lastConn
+			subPrefix = subSpace
 		}
 
 		chevron := "  "
@@ -1015,13 +1340,13 @@ func (m *Model) buildFilteredRows(q string) []TreeRow {
 			Chevron:     chevron,
 			IsDir:       grp.entry.IsDir,
 			Depth:       0,
-			ChevronEndX: 2 + ansi.StringWidth(conn) + ansi.StringWidth(chevron),
+			ChevronEndX: maxInt(6, 2+ansi.StringWidth(conn)+ansi.StringWidth(chevron)),
 		})
 
 		for j, sub := range grp.children {
-			subConn := "├── "
+			subConn := branchConn
 			if j == len(grp.children)-1 {
-				subConn = "└── "
+				subConn = lastConn
 			}
 			rows = append(rows, TreeRow{
 				Kind:      RowEntry,
@@ -1083,34 +1408,66 @@ func (m *Model) rebuildHeaderLayout() {
 		width = 80
 	}
 
-	// Build right-side pills first so we know how much space remains for breadcrumbs.
-	sortLabel := "[sort:name]"
-	switch m.opts.SortBy {
-	case "size":
-		sortLabel = "[sort:size]"
-	case "extension":
-		sortLabel = "[sort:ext]"
-	}
-	if m.opts.Reverse {
-		sortLabel += "↓"
-	}
-	dotLabel := "[.*]"
-	prevLabel := "[prev]"
-	gearLabel := "[⚙]"
-
-	rightPieces := []struct {
+	// Right-side controls adapt to viewport width:
+	// Wide (>=76): all pills fit on Row 0 (single-row desktop header).
+	// Narrow (<76): toggles move to Row 1 Touch Toolbar; Row 0 keeps [⚙] [✓] so
+	// breadcrumbs stay spacious and Settings + Quit are always 1 tap away.
+	type rightItem struct {
 		kind   headerHitKind
 		label  string
 		active bool
-	}{
-		{kind: hitPreview, label: prevLabel, active: m.dirPreview},
-		{kind: hitDotfiles, label: dotLabel, active: m.opts.Dotfiles},
-		{kind: hitSort, label: sortLabel, active: m.opts.SortBy != "" || m.opts.Reverse},
-		{kind: hitSettings, label: gearLabel, active: m.modal == modalSettings},
 	}
 
-	rightWidth := ansi.StringWidth(prevLabel) + 1 + ansi.StringWidth(dotLabel) + 1 + ansi.StringWidth(sortLabel) + 1 + ansi.StringWidth(gearLabel)
-	showRight := width >= rightWidth+14
+	var rightPieces []rightItem
+	if !m.showToolbar() {
+		sortLabel := "[sort:name]"
+		switch m.opts.SortBy {
+		case "size":
+			sortLabel = "[sort:size]"
+		case "extension":
+			sortLabel = "[sort:ext]"
+		}
+		if m.opts.Reverse {
+			sortLabel += "↓"
+		}
+		rightPieces = []rightItem{
+			{kind: hitPreview, label: "[prev]", active: m.dirPreview},
+			{kind: hitDotfiles, label: "[.*]", active: m.opts.Dotfiles},
+			{kind: hitSort, label: sortLabel, active: m.opts.SortBy != "" || m.opts.Reverse},
+			{kind: hitSettings, label: "[⚙]", active: m.modal == modalSettings},
+		}
+		if width >= 92 {
+			rightPieces = append(rightPieces,
+				rightItem{kind: hitHelp, label: "[?]", active: m.modal == modalHelp},
+				rightItem{kind: hitQuit, label: "[✓]", active: false},
+			)
+		}
+	} else {
+		if width >= 30 {
+			rightPieces = append(rightPieces, rightItem{kind: hitSettings, label: "[⚙]", active: m.modal == modalSettings})
+		}
+		if width >= 22 {
+			rightPieces = append(rightPieces, rightItem{kind: hitQuit, label: "[✓]", active: false})
+		}
+	}
+
+	calcRightW := func(items []rightItem) int {
+		w := 0
+		for i, rp := range items {
+			if i > 0 {
+				w++
+			}
+			w += ansi.StringWidth(rp.label)
+		}
+		return w
+	}
+
+	rightWidth := calcRightW(rightPieces)
+	for len(rightPieces) > 0 && width < rightWidth+10 {
+		rightPieces = rightPieces[1:]
+		rightWidth = calcRightW(rightPieces)
+	}
+	showRight := len(rightPieces) > 0 && width >= rightWidth+8
 
 	availLeft := width
 	if showRight {
@@ -1118,24 +1475,38 @@ func (m *Model) rebuildHeaderLayout() {
 	}
 
 	var leftParts []headerPiece
+	var leftPaths []string
 	leftWidth := 0
 
-	if m.cwd != "/" {
-		upLabel := "[↑]"
-		if ansi.StringWidth(upLabel)+2 <= availLeft {
+	addLeftBtn := func(label string, kind headerHitKind, path string, active bool) {
+		lw := ansi.StringWidth(label)
+		if leftWidth+lw+2 <= availLeft {
 			leftParts = append(leftParts,
-				headerPiece{text: upLabel, kind: hitUp, active: false, hitIdx: 0},
+				headerPiece{text: label, kind: kind, active: active, hitIdx: 1},
 				headerPiece{text: " ", hitIdx: -1},
 			)
-			leftWidth += ansi.StringWidth(upLabel) + 1
+			leftPaths = append(leftPaths, path)
+			leftWidth += lw + 1
 		}
+	}
+
+	if len(m.backStack) > 0 {
+		addLeftBtn("[‹]", hitBack, "", true)
+	}
+	if len(m.fwdStack) > 0 && width >= 44 {
+		addLeftBtn("[›]", hitFwd, "", true)
+	}
+	if m.cwd != "/" {
+		addLeftBtn("[↑]", hitUp, filepath.Dir(m.cwd), false)
 	}
 
 	segs := buildBreadcrumbSegments(m.cwd)
 	sep := " › "
+	if width < 48 {
+		sep = "›"
+	}
 	sepW := ansi.StringWidth(sep)
 
-	// Determine how many trailing segments fit alongside the root segment.
 	visible := fitBreadcrumbSegments(segs, availLeft-leftWidth, sepW)
 	for i, seg := range visible {
 		if i > 0 {
@@ -1143,7 +1514,6 @@ func (m *Model) rebuildHeaderLayout() {
 			leftWidth += sepW
 		}
 		if seg.path == "" {
-			// Collapsed ellipsis segment (non-clickable).
 			leftParts = append(leftParts, headerPiece{text: seg.label, hitIdx: -1})
 			leftWidth += ansi.StringWidth(seg.label)
 			continue
@@ -1153,44 +1523,32 @@ func (m *Model) rebuildHeaderLayout() {
 			text:   seg.label,
 			kind:   hitCrumb,
 			active: isCurrent,
-			hitIdx: 1, // placeholder, resolved below
+			hitIdx: 1,
 		})
-		// Store path temporarily via hit creation below.
-		_ = seg.path
+		leftPaths = append(leftPaths, seg.path)
 		leftWidth += ansi.StringWidth(seg.label)
 	}
 
-	// Build final pieces and compute exact X coordinates.
 	x := 0
 	var pieces []headerPiece
 	var hits []headerHit
-
-	segClickIdx := 0
-	var clickablePaths []string
-	if m.cwd != "/" {
-		clickablePaths = append(clickablePaths, filepath.Dir(m.cwd))
-	}
-	for _, seg := range visible {
-		if seg.path != "" {
-			clickablePaths = append(clickablePaths, seg.path)
-		}
-	}
+	pathIdx := 0
 
 	for _, p := range leftParts {
 		pw := ansi.StringWidth(p.text)
 		if p.hitIdx >= 0 {
 			hIdx := len(hits)
 			path := ""
-			if segClickIdx < len(clickablePaths) {
-				path = clickablePaths[segClickIdx]
-				segClickIdx++
+			if pathIdx < len(leftPaths) {
+				path = leftPaths[pathIdx]
+				pathIdx++
 			}
 			hits = append(hits, headerHit{
 				Kind:   p.kind,
 				Path:   path,
 				Label:  p.text,
 				StartX: x,
-				EndX:   x + pw,
+				EndX:   min(width, x+pw),
 			})
 			p.hitIdx = hIdx
 		}
@@ -1217,7 +1575,7 @@ func (m *Model) rebuildHeaderLayout() {
 				Kind:   rp.kind,
 				Label:  rp.label,
 				StartX: x,
-				EndX:   x + pw,
+				EndX:   min(width, x+pw),
 			})
 			pieces = append(pieces, headerPiece{
 				text:   rp.label,
@@ -1233,6 +1591,239 @@ func (m *Model) rebuildHeaderLayout() {
 
 	m.headerParts = pieces
 	m.headerHits = hits
+}
+
+// computeToolbar builds the compact mobile/narrow Row 1 Touch Toolbar and its exact X hits.
+func (m Model) computeToolbar() (string, []headerHit) {
+	ultra := m.width < 46
+	sortShort := "name"
+	switch m.opts.SortBy {
+	case "size":
+		sortShort = "size"
+	case "extension":
+		sortShort = "ext"
+	}
+	if ultra {
+		switch m.opts.SortBy {
+		case "size":
+			sortShort = "sz"
+		case "extension":
+			sortShort = "ex"
+		default:
+			sortShort = "nm"
+		}
+	}
+
+	type tbItem struct {
+		label  string
+		kind   headerHitKind
+		active bool
+	}
+
+	filterLbl := "[/ Filter]"
+	runLbl := "[$ Run]"
+	prevLbl := "[prev]"
+	sortLbl := "[sort:" + sortShort + "]"
+	if ultra {
+		filterLbl = "[/]"
+		runLbl = "[$]"
+		prevLbl = "[p]"
+		sortLbl = "[s:" + sortShort + "]"
+	} else if m.width < 60 {
+		filterLbl = "[/]"
+		runLbl = "[$]"
+	}
+	revLbl := "[⇅]"
+	if m.opts.Reverse {
+		revLbl = "[↓]"
+	}
+
+	items := []tbItem{
+		{label: filterLbl, kind: hitFilter, active: m.filterActive || m.filter != ""},
+		{label: runLbl, kind: hitRun, active: m.cmdActive},
+		{label: prevLbl, kind: hitPreview, active: m.dirPreview},
+		{label: "[.*]", kind: hitDotfiles, active: m.opts.Dotfiles},
+		{label: sortLbl, kind: hitSort, active: m.opts.SortBy != ""},
+		{label: revLbl, kind: hitReverse, active: m.opts.Reverse},
+		{label: "[?]", kind: hitHelp, active: m.modal == modalHelp},
+	}
+
+	var b strings.Builder
+	var hits []headerHit
+	x := 0
+	if m.width >= 34 {
+		b.WriteByte(' ')
+		x = 1
+	}
+	for _, it := range items {
+		pw := ansi.StringWidth(it.label)
+		sep := 0
+		if len(hits) > 0 {
+			sep = 1
+		}
+		if x+sep+pw > m.width {
+			break
+		}
+		if sep > 0 {
+			b.WriteByte(' ')
+			x++
+		}
+		idx := len(hits)
+		hits = append(hits, headerHit{Kind: it.kind, Label: it.label, StartX: x, EndX: x + pw})
+		switch {
+		case idx == m.hoverToolbar:
+			b.WriteString(stylePillHover.Render(it.label))
+		case it.active:
+			b.WriteString(stylePillActive.Render(it.label))
+		default:
+			b.WriteString(stylePill.Render(it.label))
+		}
+		x += pw
+	}
+	return renderHighlightedLine(b.String(), m.width, subBarBgSeq), hits
+}
+
+// computeFilterBar builds the always-ready Search-First / Filter bar with
+// clickable recursive depth pill ([d:4]) and [×] Clear pill.
+func (m Model) computeFilterBar() (string, []headerHit) {
+	typingActive := m.searchFirst || m.filterActive
+	cursorStr := ""
+	if typingActive {
+		cursorStr = "█"
+	}
+
+	depthLbl := "[d:0]"
+	if m.searchDepth > 0 {
+		depthLbl = fmt.Sprintf("[d:%d]", m.searchDepth)
+	}
+	if m.searchIndexing {
+		depthLbl = "[" + spinnerFrames[m.spinnerIdx] + "d]"
+	}
+
+	var rightParts []struct {
+		text   string
+		hit    bool
+		kind   headerHitKind
+		style  lipgloss.Style
+		active bool
+	}
+	if m.filter != "" {
+		count := m.searchTotalMatches
+		if count == 0 && len(m.rows) > 0 && m.rows[len(m.rows)-1].Kind != RowEmpty {
+			count = len(m.rows)
+			if m.rows[0].Kind == RowParent {
+				count--
+			}
+		}
+		countLbl := fmt.Sprintf("%d", count)
+		if m.width >= 54 {
+			countLbl = fmt.Sprintf("%d matches", count)
+		}
+		if m.searchTruncated && m.width >= 60 {
+			countLbl += "+"
+		}
+		rightParts = append(rightParts,
+			struct {
+				text   string
+				hit    bool
+				kind   headerHitKind
+				style  lipgloss.Style
+				active bool
+			}{text: countLbl + " ", style: styleHintBar},
+			struct {
+				text   string
+				hit    bool
+				kind   headerHitKind
+				style  lipgloss.Style
+				active bool
+			}{text: "[×]", hit: true, kind: hitFilterClear, style: styleToastError},
+			struct {
+				text   string
+				hit    bool
+				kind   headerHitKind
+				style  lipgloss.Style
+				active bool
+			}{text: " ", style: styleHintBar},
+		)
+	}
+	depthStyle := stylePill
+	if m.searchDepth > 0 {
+		depthStyle = stylePillActive
+	}
+	rightParts = append(rightParts,
+		struct {
+			text   string
+			hit    bool
+			kind   headerHitKind
+			style  lipgloss.Style
+			active bool
+		}{text: depthLbl, hit: true, kind: hitSearchDepth, style: depthStyle, active: m.searchDepth > 0},
+		struct {
+			text   string
+			hit    bool
+			kind   headerHitKind
+			style  lipgloss.Style
+			active bool
+		}{text: " ", style: styleHintBar},
+	)
+
+	rightW := 0
+	for _, rp := range rightParts {
+		rightW += ansi.StringWidth(rp.text)
+	}
+
+	prefix := " > "
+	if !m.searchFirst {
+		prefix = " / "
+	}
+
+	var leftStyled string
+	var lw int
+	if m.filter != "" {
+		avail := maxInt(2, m.width-ansi.StringWidth(prefix)-ansi.StringWidth(cursorStr)-rightW-1)
+		vis := tailWindow(m.filter, avail)
+		plain := prefix + vis + cursorStr
+		lw = ansi.StringWidth(plain)
+		leftStyled = styleFilterBar.Render(plain)
+	} else {
+		ph := "Type to search files…"
+		if !m.searchFirst {
+			ph = "Press / to search…"
+		} else if m.width < 46 {
+			ph = "Search…"
+		} else if m.width >= 64 && m.searchDepth > 0 {
+			ph = fmt.Sprintf("Type to search files (depth %d)…", m.searchDepth)
+		}
+		avail := maxInt(4, m.width-ansi.StringWidth(prefix)-ansi.StringWidth(cursorStr)-rightW-1)
+		ph = truncateModalText(ph, avail)
+		plain := prefix + ph + cursorStr
+		lw = ansi.StringWidth(plain)
+		if typingActive {
+			leftStyled = styleHintBar.Render(plain)
+		} else {
+			leftStyled = styleFooterMeta.Render(plain)
+		}
+	}
+
+	gap := maxInt(1, m.width-lw-rightW)
+	var rb strings.Builder
+	var hits []headerHit
+	x := lw + gap
+	for _, rp := range rightParts {
+		pw := ansi.StringWidth(rp.text)
+		if rp.hit && x < m.width {
+			hits = append(hits, headerHit{
+				Kind:   rp.kind,
+				Label:  rp.text,
+				StartX: x,
+				EndX:   min(m.width, x+pw),
+			})
+		}
+		rb.WriteString(rp.style.Render(rp.text))
+		x += pw
+	}
+
+	return renderHighlightedLine(leftStyled+strings.Repeat(" ", gap)+rb.String(), m.width, subBarBgSeq), hits
 }
 
 func fitBreadcrumbSegments(segs []crumbSegment, maxWidth, sepW int) []crumbSegment {
@@ -1285,10 +1876,181 @@ func fitBreadcrumbSegments(segs []crumbSegment, maxWidth, sepW int) []crumbSegme
 	return []crumbSegment{last}
 }
 
+func (m *Model) activateChromeHit(kind headerHitKind, path string, rightClick bool) tea.Cmd {
+	switch kind {
+	case hitBack:
+		return m.goHistoryBack()
+	case hitFwd:
+		return m.goHistoryForward()
+	case hitUp, hitCrumb:
+		if rightClick {
+			return m.copyPath(path)
+		}
+		return m.navigateTo(path, true, "")
+	case hitPreview:
+		return m.toggleDirPreview()
+	case hitDotfiles:
+		m.opts.Dotfiles = !m.opts.Dotfiles
+		m.persistPrefs()
+		return m.reloadCwdPreserveSelection()
+	case hitSort:
+		if rightClick {
+			m.opts.Reverse = !m.opts.Reverse
+		} else {
+			switch m.opts.SortBy {
+			case "":
+				m.opts.SortBy = "size"
+			case "size":
+				m.opts.SortBy = "extension"
+			default:
+				m.opts.SortBy = ""
+			}
+		}
+		m.persistPrefs()
+		return m.reloadCwdPreserveSelection()
+	case hitReverse:
+		m.opts.Reverse = !m.opts.Reverse
+		m.persistPrefs()
+		return m.reloadCwdPreserveSelection()
+	case hitSettings:
+		m.modalScroll = 0
+		m.modal = modalSettings
+	case hitHelp:
+		m.modalScroll = 0
+		m.modal = modalHelp
+	case hitFilter:
+		if m.searchFirst {
+			if m.filter != "" {
+				m.filter = ""
+				m.rebuildRows()
+				m.selectFirstEntry()
+			} else {
+				return m.cycleSearchDepth(1)
+			}
+		} else if m.filterActive {
+			m.filterActive = false
+		} else {
+			m.filterActive = true
+		}
+	case hitFilterClear:
+		m.filterActive = false
+		m.filter = ""
+		m.rebuildRows()
+		m.selectFirstEntry()
+	case hitSearchDepth:
+		return m.cycleSearchDepth(1)
+	case hitFooterGoDir:
+		return m.jumpToSelectedParent()
+	case hitRun:
+		if m.cmdActive {
+			m.cmdActive = false
+			m.cmdInput = ""
+			m.cmdCursor = 0
+		} else {
+			m.openCommandPrompt()
+		}
+	case hitQuit:
+		m.committed = true
+		return tea.Quit
+	case hitCancel:
+		m.cancelled = true
+		m.committed = false
+		return tea.Quit
+	case hitFooterOpen:
+		return m.activateRow(m.cursor)
+	case hitFooterCopy:
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind != RowEmpty && row.Kind != RowMore {
+				return m.copyPath(row.Path)
+			}
+		}
+		return m.copyPath(m.cwd)
+	case hitFooterExpand:
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind == RowEntry && row.IsDir && row.Depth == 0 {
+				return m.toggleExpand(row.Path)
+			}
+			if row.Kind == RowMore {
+				m.expandState[row.ParentDir] = expandFull
+				m.rebuildRows()
+			}
+		}
+	}
+	return nil
+}
+
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	if m.modal != modalNone {
+		if msg.Action == tea.MouseActionRelease {
+			m.dragKind = dragNone
+		}
 		return m.handleModalMouse(msg)
 	}
+
+	// Touch-drag vertical scrolling and horizontal swipe detection inside tree list.
+	if msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonLeft && m.dragKind == dragList {
+		dy := m.dragLastY - msg.Y
+		if dy != 0 {
+			m.dragMoved = true
+			m.dragLastY = msg.Y
+			m.offset += dy
+			if m.offset < 0 {
+				m.offset = 0
+			}
+			if maxOff := m.maxOffset(); m.offset > maxOff {
+				m.offset = maxOff
+			}
+			m.clampCursorIntoViewport()
+		}
+		if dx := msg.X - m.dragStartX; dx >= 4 || dx <= -4 {
+			m.dragMoved = true
+		}
+		return nil
+	}
+
+	// Release completes either a drag/swipe gesture or a clean single/double tap on the pressed row.
+	if msg.Action == tea.MouseActionRelease {
+		if m.dragKind == dragList {
+			moved := m.dragMoved
+			dx := msg.X - m.dragStartX
+			totalDY := msg.Y - m.dragStartY
+			if totalDY < 0 {
+				totalDY = -totalDY
+			}
+			pressedIdx := m.dragRowIdx
+			pressX := m.dragPressX
+			m.dragKind = dragNone
+			m.dragMoved = false
+			m.dragRowIdx = -1
+
+			if moved {
+				// Horizontal swipe: right = history back (or parent dir), left = history forward.
+				if dx >= 4 && totalDY <= 2 {
+					if len(m.backStack) > 0 {
+						return m.goHistoryBack()
+					}
+					if m.cwd != "/" {
+						return m.navigateTo(filepath.Dir(m.cwd), true, m.cwd)
+					}
+				} else if dx <= -4 && totalDY <= 2 {
+					if len(m.fwdStack) > 0 {
+						return m.goHistoryForward()
+					}
+				}
+				return nil
+			}
+			if pressedIdx >= 0 && pressedIdx < len(m.rows) {
+				return m.completeRowTap(pressedIdx, pressX)
+			}
+		}
+		m.dragKind = dragNone
+		m.dragMoved = false
+		m.dragRowIdx = -1
+		return nil
+	}
+
 	panelLine := msg.Y - m.jobPanelTop()
 	inPanel := panelLine >= 0 && panelLine < m.jobPanelLines()
 	m.hoverJobLine = -1
@@ -1301,20 +2063,33 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 
 	switch msg.Action {
 	case tea.MouseActionMotion:
+		m.hoverCrumb = -1
+		m.hoverToolbar = -1
+		m.hoverFooter = -1
+		m.hoverRow = -1
 		if msg.Y == 0 {
-			m.hoverRow = -1
 			m.hoverCrumb = m.hitTestHeader(msg.X)
+		} else if tbY := m.toolbarY(); tbY >= 0 && msg.Y == tbY {
+			_, hits := m.computeToolbar()
+			for i, h := range hits {
+				if msg.X >= h.StartX && msg.X < h.EndX {
+					m.hoverToolbar = i
+					break
+				}
+			}
+		} else if fy := m.footerActionY(); fy >= 0 && msg.Y == fy {
+			_, hits := m.computeFooterBar()
+			for i, h := range hits {
+				if msg.X >= h.StartX && msg.X < h.EndX {
+					m.hoverFooter = i
+					break
+				}
+			}
 		} else if msg.Y >= m.headerLines() && msg.Y < m.headerLines()+m.listHeight() {
-			m.hoverCrumb = -1
 			rowIdx := m.offset + (msg.Y - m.headerLines())
 			if rowIdx >= 0 && rowIdx < len(m.rows) {
 				m.hoverRow = rowIdx
-			} else {
-				m.hoverRow = -1
 			}
-		} else {
-			m.hoverCrumb = -1
-			m.hoverRow = -1
 		}
 		return nil
 	}
@@ -1349,53 +2124,55 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		return m.goHistoryForward()
 	}
 
-	// Header bar clicks (breadcrumbs, up button, dotfiles/sort pills).
+	// Row 0: Header bar clicks (history, up, breadcrumbs, desktop pills, settings/quit).
 	if msg.Y == 0 {
 		hIdx := m.hitTestHeader(msg.X)
 		if hIdx < 0 {
 			return nil
 		}
 		hit := m.headerHits[hIdx]
-		switch hit.Kind {
-		case hitUp, hitCrumb:
-			if (msg.Button == tea.MouseButtonLeft && msg.Ctrl) || msg.Button == tea.MouseButtonRight {
-				return m.copyPath(hit.Path)
-			}
-			if msg.Button == tea.MouseButtonLeft {
-				return m.navigateTo(hit.Path, true, "")
-			}
-		case hitPreview:
-			if msg.Button == tea.MouseButtonLeft {
-				return m.toggleDirPreview()
-			}
-		case hitDotfiles:
-			if msg.Button == tea.MouseButtonLeft {
-				m.opts.Dotfiles = !m.opts.Dotfiles
-				m.persistPrefs()
-				return m.reloadCwdPreserveSelection()
-			}
-		case hitSort:
-			if msg.Button == tea.MouseButtonLeft {
-				switch m.opts.SortBy {
-				case "":
-					m.opts.SortBy = "size"
-				case "size":
-					m.opts.SortBy = "extension"
-				default:
-					m.opts.SortBy = ""
+		isRight := (msg.Button == tea.MouseButtonLeft && msg.Ctrl) || msg.Button == tea.MouseButtonRight
+		if msg.Button == tea.MouseButtonLeft || isRight {
+			return m.activateChromeHit(hit.Kind, hit.Path, isRight)
+		}
+		return nil
+	}
+
+	// Row 1 (mobile/compact): Touch toolbar clicks.
+	if tbY := m.toolbarY(); tbY >= 0 && msg.Y == tbY {
+		_, hits := m.computeToolbar()
+		for _, h := range hits {
+			if msg.X >= h.StartX && msg.X < h.EndX {
+				isRight := msg.Button == tea.MouseButtonRight
+				if msg.Button == tea.MouseButtonLeft || isRight {
+					return m.activateChromeHit(h.Kind, h.Path, isRight)
 				}
-				m.persistPrefs()
-				return m.reloadCwdPreserveSelection()
+				break
 			}
-			if msg.Button == tea.MouseButtonRight {
-				m.opts.Reverse = !m.opts.Reverse
-				m.persistPrefs()
-				return m.reloadCwdPreserveSelection()
+		}
+		return nil
+	}
+
+	// Search / Filter bar clicks ([×] clear button, [d:N] depth pill, or tap to focus filter).
+	if fbY := m.filterBarY(); fbY >= 0 && msg.Y == fbY && msg.Button == tea.MouseButtonLeft {
+		_, hits := m.computeFilterBar()
+		for _, h := range hits {
+			if msg.X >= h.StartX && msg.X < h.EndX {
+				return m.activateChromeHit(h.Kind, "", false)
 			}
-		case hitSettings:
-			if msg.Button == tea.MouseButtonLeft {
-				m.modal = modalSettings
-				return nil
+		}
+		if !m.searchFirst {
+			m.filterActive = true
+		}
+		return nil
+	}
+
+	// Bottom row: clickable footer action/hint bar.
+	if fy := m.footerActionY(); fy >= 0 && msg.Y == fy && msg.Button == tea.MouseButtonLeft {
+		_, hits := m.computeFooterBar()
+		for _, h := range hits {
+			if msg.X >= h.StartX && msg.X < h.EndX {
+				return m.activateChromeHit(h.Kind, "", false)
 			}
 		}
 		return nil
@@ -1410,6 +2187,14 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 
 	rowIdx := m.offset + (msg.Y - top)
 	if rowIdx < 0 || rowIdx >= len(m.rows) {
+		if msg.Button == tea.MouseButtonLeft {
+			m.dragKind = dragList
+			m.dragStartX = msg.X
+			m.dragStartY = msg.Y
+			m.dragLastY = msg.Y
+			m.dragMoved = false
+			m.dragRowIdx = -1
+		}
 		return nil
 	}
 	row := m.rows[rowIdx]
@@ -1455,43 +2240,61 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	}
 
 	if msg.Button == tea.MouseButtonLeft && !msg.Ctrl && !msg.Alt && !msg.Shift {
-		if row.Kind == RowMore {
-			m.cursor = rowIdx
-			m.lastClickPath = ""
-			m.expandState[row.ParentDir] = expandFull
-			m.rebuildRows()
-			return nil
-		}
-
-		if row.Kind == RowEntry && row.IsDir && row.Depth == 0 && msg.X < row.ChevronEndX {
-			m.cursor = rowIdx
-			m.lastClickPath = ""
-			return m.toggleExpand(row.Path)
-		}
-
-		if row.Kind == RowParent || (row.Kind == RowEntry && row.IsDir) {
-			m.cursor = rowIdx
-			m.lastClickPath = ""
-			return m.activateRow(rowIdx)
-		}
-
-		now := m.nowFn()
-		if row.Kind != RowEmpty &&
-			row.Path == m.lastClickPath &&
-			row.Kind == m.lastClickKind &&
-			now.Sub(m.lastClickTime) <= doubleClickWindow {
-			m.lastClickPath = ""
-			m.lastClickTime = time.Time{}
-			m.cursor = rowIdx
-			return m.activateRow(rowIdx)
-		}
-
+		// Defer activation to Release so touch-drag scrolling and horizontal swipes
+		// work smoothly even when starting on directory rows.
 		m.cursor = rowIdx
-		m.lastClickPath = row.Path
-		m.lastClickKind = row.Kind
-		m.lastClickTime = now
+		m.dragKind = dragList
+		m.dragStartX = msg.X
+		m.dragStartY = msg.Y
+		m.dragLastY = msg.Y
+		m.dragMoved = false
+		m.dragRowIdx = rowIdx
+		m.dragPressX = msg.X
 	}
 
+	return nil
+}
+
+func (m *Model) completeRowTap(rowIdx, pressX int) tea.Cmd {
+	if rowIdx < 0 || rowIdx >= len(m.rows) {
+		return nil
+	}
+	row := m.rows[rowIdx]
+	if row.Kind == RowMore {
+		m.cursor = rowIdx
+		m.lastClickPath = ""
+		m.expandState[row.ParentDir] = expandFull
+		m.rebuildRows()
+		return nil
+	}
+
+	if row.Kind == RowEntry && row.IsDir && row.Depth == 0 && strings.TrimSpace(m.filter) == "" && pressX < row.ChevronEndX {
+		m.cursor = rowIdx
+		m.lastClickPath = ""
+		return m.toggleExpand(row.Path)
+	}
+
+	if row.Kind == RowParent || (row.Kind == RowEntry && row.IsDir) {
+		m.cursor = rowIdx
+		m.lastClickPath = ""
+		return m.activateRow(rowIdx)
+	}
+
+	now := m.nowFn()
+	if row.Kind != RowEmpty &&
+		row.Path == m.lastClickPath &&
+		row.Kind == m.lastClickKind &&
+		now.Sub(m.lastClickTime) <= doubleClickWindow {
+		m.lastClickPath = ""
+		m.lastClickTime = time.Time{}
+		m.cursor = rowIdx
+		return m.activateRow(rowIdx)
+	}
+
+	m.cursor = rowIdx
+	m.lastClickPath = row.Path
+	m.lastClickKind = row.Kind
+	m.lastClickTime = now
 	return nil
 }
 
@@ -1502,6 +2305,80 @@ func (m *Model) hitTestHeader(x int) int {
 		}
 	}
 	return -1
+}
+
+func (m *Model) handleCommonModifierKey(msg tea.KeyMsg) (tea.Cmd, bool) {
+	switch msg.String() {
+	case "alt+left":
+		return m.goHistoryBack(), true
+	case "alt+right":
+		return m.goHistoryForward(), true
+	case "alt+up":
+		if m.cwd != "/" {
+			return m.navigateTo(filepath.Dir(m.cwd), true, m.cwd), true
+		}
+		return nil, true
+	case "alt+enter", "ctrl+right":
+		return m.jumpToSelectedParent(), true
+	case "alt+/":
+		return m.toggleSearchFirst(), true
+	case "alt+d":
+		return m.cycleSearchDepth(1), true
+	case "ctrl+p", "alt+p":
+		return m.toggleDirPreview(), true
+	case "alt+.", "alt+a":
+		m.opts.Dotfiles = !m.opts.Dotfiles
+		m.persistPrefs()
+		return m.reloadCwdPreserveSelection(), true
+	case "alt+s":
+		return m.activateChromeHit(hitSort, "", false), true
+	case "alt+r":
+		return m.activateChromeHit(hitReverse, "", false), true
+	case "ctrl+r":
+		return m.reloadCwdPreserveSelection(), true
+	case "ctrl+y":
+		return m.activateChromeHit(hitFooterCopy, "", false), true
+	case "alt+y":
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind != RowEmpty && row.Kind != RowMore {
+				rel, err := filepath.Rel(m.cwd, row.Path)
+				if err != nil {
+					rel = row.Path
+				}
+				return m.copyPath(rel), true
+			}
+		}
+		return nil, true
+	case "ctrl+o", "alt+o":
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind != RowEmpty && row.Kind != RowMore {
+				return m.openPath(row.Path), true
+			}
+		}
+		return nil, true
+	case "ctrl+g", "alt+t", "f2":
+		m.openCommandPrompt()
+		return nil, true
+	case "ctrl+,", "alt+,", "f10":
+		m.modalScroll = 0
+		m.modal = modalSettings
+		return nil, true
+	case "f1", "alt+?":
+		m.modalScroll = 0
+		m.modal = modalHelp
+		return nil, true
+	case "ctrl+l":
+		if len(m.jobs) > 0 {
+			m.openLogModal(m.jobs[0])
+		}
+		return nil, true
+	case "ctrl+q", "alt+q":
+		m.committed = true
+		return tea.Quit, true
+	}
+	return nil, false
 }
 
 func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
@@ -1519,7 +2396,39 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.handleCommandKey(msg)
 	}
 
+	// Modifier shortcuts work consistently in both Search-First and Shortcut/Nav modes.
+	if cmd, handled := m.handleCommonModifierKey(msg); handled {
+		return cmd
+	}
+
+	// Search-First mode (default): printable characters always filter live,
+	// with recursive depth search and full keyboard navigation.
+	if m.searchFirst {
+		return m.handleSearchFirstKey(msg)
+	}
+
 	if m.filterActive {
+		switch msg.String() {
+		case "ctrl+k":
+			if m.filter != "" {
+				m.filter = ""
+				m.rebuildRows()
+				m.selectFirstEntry()
+			}
+			return nil
+		case "ctrl+w":
+			if m.filter != "" {
+				r := []rune(strings.TrimRight(m.filter, " "))
+				for len(r) > 0 && r[len(r)-1] != ' ' {
+					r = r[:len(r)-1]
+				}
+				m.filter = string(r)
+				m.rebuildRows()
+				m.selectFirstEntry()
+				return m.ensureRecursiveSearchCmd()
+			}
+			return nil
+		}
 		switch msg.Type {
 		case tea.KeyEsc:
 			m.filterActive = false
@@ -1536,6 +2445,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 				m.filter = string(runes[:len(runes)-1])
 				m.rebuildRows()
 				m.selectFirstEntry()
+				return m.ensureRecursiveSearchCmd()
 			}
 			return nil
 		case tea.KeyUp:
@@ -1544,16 +2454,26 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		case tea.KeyDown:
 			m.moveCursor(1)
 			return nil
+		case tea.KeyPgUp:
+			m.moveCursor(-m.listHeight())
+			return nil
+		case tea.KeyPgDown:
+			m.moveCursor(m.listHeight())
+			return nil
 		case tea.KeyRunes:
-			m.filter += string(msg.Runes)
+			s := string(msg.Runes)
+			if isTerminalColorReport(s) {
+				return nil
+			}
+			m.filter += s
 			m.rebuildRows()
 			m.selectFirstEntry()
-			return nil
+			return m.ensureRecursiveSearchCmd()
 		case tea.KeySpace:
 			m.filter += " "
 			m.rebuildRows()
 			m.selectFirstEntry()
-			return nil
+			return m.ensureRecursiveSearchCmd()
 		}
 		return nil
 	}
@@ -1592,10 +2512,13 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		if m.cursor >= 0 && m.cursor < len(m.rows) {
 			row := m.rows[m.cursor]
 			if row.Kind == RowEntry && row.IsDir {
-				if row.Depth == 0 && m.expandState[row.Path] == expandCollapsed {
+				if row.Depth == 0 && strings.TrimSpace(m.filter) == "" && m.expandState[row.Path] == expandCollapsed {
 					return m.toggleExpand(row.Path)
 				}
 				return m.navigateTo(row.Path, true, "")
+			}
+			if row.Kind == RowEntry && row.ParentDir != "" && row.ParentDir != m.cwd && strings.TrimSpace(m.filter) != "" {
+				return m.jumpToSelectedParent()
 			}
 			return m.activateRow(m.cursor)
 		}
@@ -1603,11 +2526,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	case "left", "h":
 		if m.cursor >= 0 && m.cursor < len(m.rows) {
 			row := m.rows[m.cursor]
-			if (row.Kind == RowEntry && row.Depth == 1) || row.Kind == RowMore {
+			if (row.Kind == RowEntry && row.Depth == 1 && strings.TrimSpace(m.filter) == "") || row.Kind == RowMore {
 				m.restoreCursorByTarget(row.ParentDir, RowEntry)
 				return nil
 			}
-			if row.Kind == RowEntry && row.Depth == 0 && row.IsDir && m.expandState[row.Path] != expandCollapsed {
+			if row.Kind == RowEntry && row.Depth == 0 && row.IsDir && strings.TrimSpace(m.filter) == "" && m.expandState[row.Path] != expandCollapsed {
 				return m.toggleExpand(row.Path)
 			}
 		}
@@ -1620,15 +2543,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			return m.navigateTo(filepath.Dir(m.cwd), true, m.cwd)
 		}
 
-	case "alt+left", "[":
+	case "[":
 		return m.goHistoryBack()
-	case "alt+right", "]":
+	case "]":
 		return m.goHistoryForward()
 
 	case " ", "tab":
 		if m.cursor >= 0 && m.cursor < len(m.rows) {
 			row := m.rows[m.cursor]
-			if row.Kind == RowEntry && row.IsDir && row.Depth == 0 {
+			if row.Kind == RowEntry && row.IsDir && row.Depth == 0 && strings.TrimSpace(m.filter) == "" {
 				return m.toggleExpand(row.Path)
 			}
 			if row.Kind == RowMore {
@@ -1671,29 +2594,20 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.reloadCwdPreserveSelection()
 
 	case "s":
-		switch m.opts.SortBy {
-		case "":
-			m.opts.SortBy = "size"
-		case "size":
-			m.opts.SortBy = "extension"
-		default:
-			m.opts.SortBy = ""
-		}
-		m.persistPrefs()
-		return m.reloadCwdPreserveSelection()
+		return m.activateChromeHit(hitSort, "", false)
 
 	case "r":
-		m.opts.Reverse = !m.opts.Reverse
-		m.persistPrefs()
-		return m.reloadCwdPreserveSelection()
+		return m.activateChromeHit(hitReverse, "", false)
 
 	case "p":
 		return m.toggleDirPreview()
 
 	case ",":
+		m.modalScroll = 0
 		m.modal = modalSettings
 
 	case "?":
+		m.modalScroll = 0
 		m.modal = modalHelp
 
 	case "L":
@@ -1708,6 +2622,152 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.openCommandPrompt()
 	}
 
+	return nil
+}
+
+func (m *Model) handleSearchFirstKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		if m.filter != "" {
+			m.filter = ""
+			m.rebuildRows()
+			m.selectFirstEntry()
+			return nil
+		}
+		m.committed = true
+		return tea.Quit
+	case "enter":
+		return m.activateRow(m.cursor)
+	case "up":
+		m.moveCursor(-1)
+		return nil
+	case "down":
+		m.moveCursor(1)
+		return nil
+	case "pgup", "ctrl+u":
+		m.moveCursor(-m.listHeight())
+		return nil
+	case "pgdown", "ctrl+d":
+		m.moveCursor(m.listHeight())
+		return nil
+	case "home", "ctrl+t", "alt+t":
+		m.cursor = 0
+		return nil
+	case "end", "ctrl+b", "alt+b":
+		m.cursor = maxInt(0, len(m.rows)-1)
+		return nil
+	case "tab":
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind == RowEntry && row.IsDir && row.Depth == 0 && strings.TrimSpace(m.filter) == "" {
+				return m.toggleExpand(row.Path)
+			}
+			if row.Kind == RowMore {
+				m.expandState[row.ParentDir] = expandFull
+				m.rebuildRows()
+			}
+		}
+		return nil
+	case "right":
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if row.Kind == RowEntry && row.IsDir {
+				if row.Depth == 0 && strings.TrimSpace(m.filter) == "" && m.expandState[row.Path] == expandCollapsed {
+					return m.toggleExpand(row.Path)
+				}
+				return m.navigateTo(row.Path, true, "")
+			}
+			if row.Kind == RowEntry && row.ParentDir != "" && row.ParentDir != m.cwd && strings.TrimSpace(m.filter) != "" {
+				return m.jumpToSelectedParent()
+			}
+			return m.activateRow(m.cursor)
+		}
+		return nil
+	case "left":
+		if strings.TrimSpace(m.filter) != "" {
+			if cmd := m.jumpToSelectedParent(); cmd != nil {
+				return cmd
+			}
+			return nil
+		}
+		if m.cursor >= 0 && m.cursor < len(m.rows) {
+			row := m.rows[m.cursor]
+			if (row.Kind == RowEntry && row.Depth == 1) || row.Kind == RowMore {
+				m.restoreCursorByTarget(row.ParentDir, RowEntry)
+				return nil
+			}
+			if row.Kind == RowEntry && row.Depth == 0 && row.IsDir && m.expandState[row.Path] != expandCollapsed {
+				return m.toggleExpand(row.Path)
+			}
+		}
+		if m.cwd != "/" {
+			return m.navigateTo(filepath.Dir(m.cwd), true, m.cwd)
+		}
+		return nil
+	case "ctrl+k":
+		if m.filter != "" {
+			m.filter = ""
+			m.rebuildRows()
+			m.selectFirstEntry()
+		}
+		return nil
+	case "ctrl+w":
+		if m.filter != "" {
+			r := []rune(strings.TrimRight(m.filter, " "))
+			for len(r) > 0 && r[len(r)-1] != ' ' {
+				r = r[:len(r)-1]
+			}
+			m.filter = string(r)
+			m.rebuildRows()
+			m.selectFirstEntry()
+			return m.ensureRecursiveSearchCmd()
+		}
+		return nil
+	}
+
+	switch msg.Type {
+	case tea.KeyBackspace:
+		runes := []rune(m.filter)
+		if len(runes) > 0 {
+			m.filter = string(runes[:len(runes)-1])
+			m.rebuildRows()
+			m.selectFirstEntry()
+			return m.ensureRecursiveSearchCmd()
+		}
+		if m.cwd != "/" {
+			return m.navigateTo(filepath.Dir(m.cwd), true, m.cwd)
+		}
+	case tea.KeySpace:
+		if m.filter == "" {
+			// On empty query, Space toggles inline folder preview (matching pmget/classic ergonomics).
+			if m.cursor >= 0 && m.cursor < len(m.rows) {
+				row := m.rows[m.cursor]
+				if row.Kind == RowEntry && row.IsDir && row.Depth == 0 {
+					return m.toggleExpand(row.Path)
+				}
+				if row.Kind == RowMore {
+					m.expandState[row.ParentDir] = expandFull
+					m.rebuildRows()
+				}
+			}
+			return nil
+		}
+		m.filter += " "
+		m.rebuildRows()
+		m.selectFirstEntry()
+		return m.ensureRecursiveSearchCmd()
+	case tea.KeyRunes:
+		if !msg.Alt {
+			s := string(msg.Runes)
+			if isTerminalColorReport(s) {
+				return nil
+			}
+			m.filter += s
+			m.rebuildRows()
+			m.selectFirstEntry()
+			return m.ensureRecursiveSearchCmd()
+		}
+	}
 	return nil
 }
 
@@ -1802,9 +2862,17 @@ func (m Model) View() string {
 	b.WriteString(m.renderHeader())
 	b.WriteByte('\n')
 
-	// 2. Optional filter bar
-	if m.filterActive || m.filter != "" {
-		b.WriteString(m.renderFilterBar())
+	// 1b. Compact mobile/narrow touch toolbar
+	if m.showToolbar() {
+		tb, _ := m.computeToolbar()
+		b.WriteString(tb)
+		b.WriteByte('\n')
+	}
+
+	// 2. Live Search / Filter bar
+	if m.showSearchBar() {
+		fb, _ := m.computeFilterBar()
+		b.WriteString(fb)
 		b.WriteByte('\n')
 	}
 
@@ -1835,7 +2903,7 @@ func (m Model) renderHeader() string {
 	var b strings.Builder
 	for _, p := range m.headerParts {
 		if p.hitIdx < 0 {
-			if p.text == " › " || p.text == "…" {
+			if p.text == " › " || p.text == "›" || p.text == "…" {
 				b.WriteString(styleCrumbSep.Render(p.text))
 			} else {
 				b.WriteString(styleHeaderBar.Render(p.text))
@@ -1845,7 +2913,7 @@ func (m Model) renderHeader() string {
 
 		isHover := p.hitIdx == m.hoverCrumb
 		switch p.kind {
-		case hitUp, hitCrumb:
+		case hitUp, hitCrumb, hitBack, hitFwd:
 			switch {
 			case isHover:
 				b.WriteString(styleCrumbHover.Render(p.text))
@@ -1854,7 +2922,13 @@ func (m Model) renderHeader() string {
 			default:
 				b.WriteString(styleCrumb.Render(p.text))
 			}
-		case hitPreview, hitDotfiles, hitSort, hitSettings:
+		case hitQuit:
+			if isHover {
+				b.WriteString(stylePillHover.Render(p.text))
+			} else {
+				b.WriteString(stylePillActive.Render(p.text))
+			}
+		case hitPreview, hitDotfiles, hitSort, hitReverse, hitSettings, hitHelp:
 			switch {
 			case isHover:
 				b.WriteString(stylePillHover.Render(p.text))
@@ -1866,31 +2940,6 @@ func (m Model) renderHeader() string {
 		}
 	}
 	return renderHighlightedLine(b.String(), m.width, headerBgSeq)
-}
-
-func (m Model) renderFilterBar() string {
-	cursorStr := ""
-	if m.filterActive {
-		cursorStr = "█"
-	}
-	count := len(m.rows)
-	if len(m.rows) > 0 && m.rows[0].Kind == RowParent {
-		count--
-	}
-	if count == 1 && len(m.rows) > 0 && m.rows[len(m.rows)-1].Kind == RowEmpty {
-		count = 0
-	}
-	left := fmt.Sprintf("/ %s%s", m.filter, cursorStr)
-	right := fmt.Sprintf("%d matches   Esc Clear", count)
-	leftStyled := styleFilterBar.Render(left)
-	rightStyled := styleHintBar.Render(fmt.Sprintf("%d matches   ", count)) + hintItem("Esc", "Clear")
-
-	lw := ansi.StringWidth(left)
-	rw := ansi.StringWidth(right)
-	if lw+rw+2 <= m.width {
-		return leftStyled + strings.Repeat(" ", m.width-lw-rw) + rightStyled
-	}
-	return ansi.Truncate(leftStyled, m.width, "...")
 }
 
 func (m Model) renderRow(idx int) string {
@@ -1928,45 +2977,185 @@ func (m Model) renderRow(idx int) string {
 	}
 }
 
+type nvFooterAction struct {
+	key    string
+	label  string
+	pill   string
+	kind   headerHitKind
+	active bool
+}
+
+// computeFooterBar builds the single-line clickable bottom action/hint bar.
+func (m Model) computeFooterBar() (string, []headerHit) {
+	isDir := false
+	isDepth0Dir := false
+	isFile := false
+	isNestedSearchHit := false
+	if m.cursor >= 0 && m.cursor < len(m.rows) {
+		row := m.rows[m.cursor]
+		if row.Kind == RowEntry {
+			isDir = row.IsDir
+			isDepth0Dir = row.IsDir && row.Depth == 0 && strings.TrimSpace(m.filter) == ""
+			isFile = !row.IsDir
+			isNestedSearchHit = row.ParentDir != "" && row.ParentDir != m.cwd && strings.TrimSpace(m.filter) != ""
+		} else if row.Kind == RowParent {
+			isDir = true
+		}
+	}
+
+	openPill := "[Open]"
+	openLabel := "Open"
+	if isDir {
+		openPill = "[Enter]"
+	}
+
+	var items []nvFooterAction
+	if m.width < 64 {
+		// Mobile/narrow touch pills: every single action 1-tap reachable.
+		if isFile || isDir {
+			items = append(items, nvFooterAction{pill: openPill, kind: hitFooterOpen, active: true})
+		}
+		if isNestedSearchHit {
+			items = append(items, nvFooterAction{pill: "[Dir]", kind: hitFooterGoDir, active: true})
+		} else if isDepth0Dir {
+			items = append(items, nvFooterAction{pill: "[Exp]", kind: hitFooterExpand})
+		}
+		items = append(items,
+			nvFooterAction{pill: "[Copy]", kind: hitFooterCopy},
+			nvFooterAction{pill: "[$]", kind: hitRun, active: m.cmdActive},
+			nvFooterAction{pill: "[Quit]", kind: hitQuit},
+			nvFooterAction{pill: "[×]", kind: hitCancel},
+		)
+	} else if m.searchFirst {
+		// Search-First desktop clickable legend (matches pmget's Search-First ergonomics).
+		items = []nvFooterAction{
+			{key: "Type", label: "Search", kind: hitSearchDepth},
+			{key: "⏎", label: openLabel, kind: hitFooterOpen},
+		}
+		if isNestedSearchHit {
+			items = append(items, nvFooterAction{key: "⌥⏎", label: "GoDir", kind: hitFooterGoDir})
+		}
+		items = append(items,
+			nvFooterAction{key: "^Y", label: "Copy", kind: hitFooterCopy},
+			nvFooterAction{key: "^G", label: "Run", kind: hitRun},
+			nvFooterAction{key: "⌥D", label: fmt.Sprintf("Depth:%d", m.searchDepth), kind: hitSearchDepth},
+			nvFooterAction{key: "^,", label: "Settings", kind: hitSettings},
+			nvFooterAction{key: "F1", label: "Help", kind: hitHelp},
+			nvFooterAction{key: "Esc", label: "Quit", kind: hitQuit},
+			nvFooterAction{key: "⌃C", label: "Cancel", kind: hitCancel},
+		)
+	} else {
+		// Classic Shortcut/Nav desktop clickable shortcut legend (fits on 1 crisp row, never wraps).
+		items = []nvFooterAction{
+			{key: "o", label: openLabel, kind: hitFooterOpen},
+			{key: "y", label: "Copy", kind: hitFooterCopy},
+			{key: "/", label: "Filter", kind: hitFilter},
+			{key: "t", label: "Run", kind: hitRun},
+			{key: "p", label: "Preview", kind: hitPreview},
+			{key: ",", label: "Settings", kind: hitSettings},
+			{key: "?", label: "Help", kind: hitHelp},
+			{key: "q", label: "Quit", kind: hitQuit},
+			{key: "⌃C", label: "Cancel", kind: hitCancel},
+		}
+	}
+
+	touchPills := m.width < 64
+	sep := "  "
+	if touchPills {
+		sep = " "
+	}
+
+	var b strings.Builder
+	var hits []headerHit
+	x := 0
+	if m.width >= 30 {
+		b.WriteByte(' ')
+		x = 1
+	}
+
+	for _, it := range items {
+		var plainW int
+		if touchPills {
+			plainW = ansi.StringWidth(it.pill)
+		} else {
+			plainW = ansi.StringWidth(it.key) + 1 + ansi.StringWidth(it.label)
+		}
+		sepW := 0
+		if len(hits) > 0 {
+			sepW = len(sep)
+		}
+		if x+sepW+plainW > m.width {
+			break
+		}
+		if sepW > 0 {
+			b.WriteString(sep)
+			x += sepW
+		}
+		idx := len(hits)
+		hits = append(hits, headerHit{Kind: it.kind, StartX: x, EndX: x + plainW})
+		isHover := idx == m.hoverFooter
+		if touchPills {
+			switch {
+			case isHover:
+				b.WriteString(stylePillHover.Render(it.pill))
+			case it.active:
+				b.WriteString(stylePillActive.Render(it.pill))
+			default:
+				b.WriteString(stylePill.Render(it.pill))
+			}
+		} else {
+			if isHover {
+				b.WriteString(stylePillHover.Render(it.key + " " + it.label))
+			} else {
+				b.WriteString(hintItem(it.key, it.label))
+			}
+		}
+		x += plainW
+	}
+	return renderHighlightedLine(b.String(), m.width, headerBgSeq), hits
+}
+
 func (m Model) renderFooter() string {
 	var line1 string
 	if m.toastText != "" {
 		if m.toastIsErr {
-			line1 = styleToastError.Render("✗ " + ansi.Truncate(m.toastText, maxInt(1, m.width-2), "..."))
+			line1 = styleToastError.Render("✗ " + ansi.Truncate(m.toastText, maxInt(1, m.width-2), "…"))
 		} else {
-			line1 = styleToastSuccess.Render("✓ " + ansi.Truncate(m.toastText, maxInt(1, m.width-2), "..."))
+			line1 = styleToastSuccess.Render("✓ " + ansi.Truncate(m.toastText, maxInt(1, m.width-2), "…"))
 		}
 	} else {
 		meta := m.getSelectedMetadata()
 		if meta == "" {
-			line1 = styleFooterPath.Render(m.cwd)
+			line1 = styleFooterPath.Render(leftTruncatePath(m.cwd, m.width))
 		} else {
 			idx := strings.LastIndex(meta, "  [")
 			if idx > 0 {
 				pathPart := meta[:idx]
 				badgePart := meta[idx:]
+				if m.width < 52 {
+					badgePart = " " + strings.TrimSpace(badgePart)
+				}
 				bw := ansi.StringWidth(badgePart)
 				avail := m.width - bw
 				if avail > 6 {
-					line1 = styleFooterPath.Render(ansi.Truncate(pathPart, avail, "...")) + styleFooterMeta.Render(badgePart)
+					line1 = styleFooterPath.Render(leftTruncatePath(pathPart, avail)) + styleFooterMeta.Render(badgePart)
 				} else {
-					line1 = styleFooterPath.Render(ansi.Truncate(meta, m.width, "..."))
+					line1 = styleFooterPath.Render(leftTruncatePath(meta, m.width))
 				}
 			} else {
-				line1 = styleFooterPath.Render(ansi.Truncate(meta, m.width, "..."))
+				line1 = styleFooterPath.Render(leftTruncatePath(meta, m.width))
 			}
 		}
 	}
 
-	if lw := ansi.StringWidth(line1); lw < m.width {
-		line1 += strings.Repeat(" ", m.width-lw)
-	}
+	line1 = padLine(line1, m.width)
 
 	if m.footerLines() == 1 {
 		return line1
 	}
 
-	return line1 + "\n" + strings.Join(m.hintLines(), "\n")
+	line2, _ := m.computeFooterBar()
+	return line1 + "\n" + line2
 }
 
 // renderHighlightedLine applies bgSeq across the entire row width while

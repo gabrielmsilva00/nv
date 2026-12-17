@@ -397,10 +397,11 @@ func (m *Model) handleJobDone(msg jobDoneMsg) tea.Cmd {
 	return nil
 }
 
-// viewJobOutput pages the job's full log with less when available, or opens
-// nv's inline scrollable log modal (cross-platform fallback including Windows).
+// viewJobOutput pages the job's full log with less on desktop terminals, or opens
+// nv's inline touch-scrollable log modal on Windows, Android/Termux, or narrow viewports.
 func (m *Model) viewJobOutput(j *job) tea.Cmd {
-	if runtime.GOOS != "windows" {
+	isMobile := runtime.GOOS == "android" || os.Getenv("TERMUX_VERSION") != "" || m.width < 76
+	if runtime.GOOS != "windows" && !isMobile {
 		if pager, err := exec.LookPath("less"); err == nil {
 			// -+F/-+X override a user LESS=-F (quit on short output) and -X (no alt screen).
 			view := tea.ExecProcess(exec.Command(pager, "-R", "-+F", "-+X", "+G", j.logPath), func(err error) tea.Msg {
@@ -434,19 +435,63 @@ func (m Model) stopJobs() {
 	}
 }
 
+func (m *Model) maxJobsVisible() int {
+	cmdRows := 0
+	if m.cmdActive {
+		cmdRows = 1
+	}
+	avail := m.height - m.headerLines() - m.footerLines() - cmdRows - 1
+	if avail <= 0 {
+		return 0
+	}
+	capJobs := maxVisibleJobs
+	if m.height < 16 {
+		capJobs = 1
+	} else if m.height < 20 {
+		capJobs = 2
+	}
+	if capJobs > avail {
+		capJobs = avail
+	}
+	if len(m.jobs) > capJobs && capJobs == avail && avail > 1 {
+		capJobs = avail - 1
+	}
+	return capJobs
+}
+
 func (m *Model) scrollJobs(delta int) {
-	maxOff := maxInt(0, len(m.jobs)-maxVisibleJobs)
+	capJobs := m.maxJobsVisible()
+	if capJobs <= 0 {
+		m.jobOffset = 0
+		return
+	}
+	maxOff := maxInt(0, len(m.jobs)-capJobs)
 	m.jobOffset = min(maxOff, maxInt(0, m.jobOffset+delta))
 }
 
 func (m *Model) visibleJobCount() int {
-	return min(maxVisibleJobs, len(m.jobs)-m.jobOffset)
+	capJobs := m.maxJobsVisible()
+	if capJobs <= 0 || len(m.jobs) == 0 {
+		return 0
+	}
+	off := min(m.jobOffset, maxInt(0, len(m.jobs)-1))
+	return min(capJobs, maxInt(0, len(m.jobs)-off))
+}
+
+func (m *Model) jobActionStartX() int {
+	return maxInt(0, m.width-4) // trailing " [×]" / " [■]" pill (3 cols + 1 right margin)
 }
 
 // jobPanelLines counts job lines, the "more" scroll line, and the command prompt.
 func (m *Model) jobPanelLines() int {
-	n := m.visibleJobCount()
-	if len(m.jobs) > maxVisibleJobs {
+	vis := m.visibleJobCount()
+	n := vis
+	cmdRows := 0
+	if m.cmdActive {
+		cmdRows = 1
+	}
+	avail := m.height - m.headerLines() - m.footerLines() - cmdRows - 1
+	if vis > 0 && len(m.jobs) > vis && n < avail {
 		n++
 	}
 	if m.cmdActive {
@@ -460,7 +505,8 @@ func (m *Model) jobPanelTop() int {
 }
 
 // handleJobPanelMouse handles events on panel line `line`: click shows the
-// output, right-click kills/dismisses, wheel or clicking "more" scrolls.
+// output, tapping [■]/[×] or right-clicking kills/dismisses, wheel/more scrolls,
+// and clicking command prompt buttons runs/completes/cancels.
 func (m *Model) handleJobPanelMouse(msg tea.MouseMsg, line int) tea.Cmd {
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
@@ -474,23 +520,55 @@ func (m *Model) handleJobPanelMouse(msg tea.MouseMsg, line int) tea.Cmd {
 		return nil
 	}
 	vis := m.visibleJobCount()
+	moreRows := 0
+	if vis > 0 && m.jobPanelLines()-boolToInt(m.cmdActive) > vis {
+		moreRows = 1
+	}
+	if m.cmdActive && line == vis+moreRows && msg.Button == tea.MouseButtonLeft {
+		_, hits := m.computeCmdBar()
+		for _, h := range hits {
+			if msg.X >= h.StartX && msg.X < h.EndX {
+				switch h.Kind {
+				case hitCmdRun:
+					return m.handleCommandKey(tea.KeyMsg{Type: tea.KeyEnter})
+				case hitCmdTab:
+					return m.cmdCompleteEntry()
+				case hitCmdCancel:
+					return m.handleCommandKey(tea.KeyMsg{Type: tea.KeyEsc})
+				}
+			}
+		}
+		return nil
+	}
+	off := min(m.jobOffset, maxInt(0, len(m.jobs)-vis))
 	switch {
 	case line < vis:
-		idx := m.jobOffset + line
+		idx := off + line
 		switch msg.Button {
 		case tea.MouseButtonLeft:
+			if m.width >= 22 && msg.X >= m.jobActionStartX() {
+				return m.killOrDismissJob(idx)
+			}
 			return m.viewJobOutput(m.jobs[idx])
 		case tea.MouseButtonRight:
 			return m.killOrDismissJob(idx)
 		}
-	case line == vis && len(m.jobs) > maxVisibleJobs && msg.Button == tea.MouseButtonLeft:
-		if m.jobOffset+maxVisibleJobs >= len(m.jobs) {
+	case moreRows == 1 && line == vis && msg.Button == tea.MouseButtonLeft:
+		step := maxInt(1, vis)
+		if m.jobOffset+step >= len(m.jobs) {
 			m.jobOffset = 0
 		} else {
-			m.scrollJobs(maxVisibleJobs)
+			m.scrollJobs(step)
 		}
 	}
 	return nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (m *Model) openCommandPrompt() {
@@ -726,12 +804,16 @@ func (m *Model) handleCommandKey(msg tea.KeyMsg) tea.Cmd {
 	case tea.KeySpace:
 		m.cmdInsertAtCursor(" ")
 	case tea.KeyRunes:
-		m.cmdInsertAtCursor(string(msg.Runes))
+		s := string(msg.Runes)
+		if isTerminalColorReport(s) {
+			return nil
+		}
+		m.cmdInsertAtCursor(s)
 	}
 	return nil
 }
 
-func (m Model) renderCmdInput() string {
+func (m Model) renderCmdInput(maxCols int) string {
 	runes := []rune(m.cmdInput)
 	pos := m.cmdCursor
 	if pos < 0 {
@@ -740,51 +822,111 @@ func (m Model) renderCmdInput() string {
 	if pos > len(runes) {
 		pos = len(runes)
 	}
-	before := string(runes[:pos])
-	if pos == len(runes) {
-		return styleFilterBar.Render("$ " + before + "█")
+	// Budget inside "$ " (2) + cursor cell (1).
+	budget := maxInt(1, maxCols-3)
+	start := 0
+	if pos > budget {
+		start = pos - budget
+	}
+	end := min(len(runes), start+budget)
+	prefix := "$ "
+	if start > 0 {
+		prefix = "$ …"
+		if budget > 1 {
+			start++
+			end = min(len(runes), start+budget-1)
+		}
+	}
+	before := string(runes[start:min(pos, end)])
+	if pos >= len(runes) {
+		return styleFilterBar.Render(prefix + before + "█")
 	}
 	under := string(runes[pos : pos+1])
-	after := string(runes[pos+1:])
-	return styleFilterBar.Render("$ "+before) + styleCmdCursor.Render(under) + styleFilterBar.Render(after)
+	after := ""
+	if pos+1 < end {
+		after = string(runes[pos+1 : end])
+	}
+	return styleFilterBar.Render(prefix+before) + styleCmdCursor.Render(under) + styleFilterBar.Render(after)
+}
+
+func (m Model) computeCmdBar() (string, []headerHit) {
+	type cmdBtn struct {
+		label string
+		kind  headerHitKind
+		style lipgloss.Style
+	}
+	var btns []cmdBtn
+	if m.width >= 44 {
+		btns = append(btns, cmdBtn{label: "[Tab]", kind: hitCmdTab, style: stylePill})
+	}
+	btns = append(btns,
+		cmdBtn{label: "[⏎]", kind: hitCmdRun, style: stylePillActive},
+		cmdBtn{label: "[×]", kind: hitCmdCancel, style: styleToastError},
+	)
+	btnW := 0
+	for i, b := range btns {
+		if i > 0 {
+			btnW++
+		}
+		btnW += ansi.StringWidth(b.label)
+	}
+	btnW++ // trailing space
+
+	availLeft := maxInt(6, m.width-btnW-1)
+	left := m.renderCmdInput(availLeft)
+	lw := ansi.StringWidth(left)
+
+	var rb strings.Builder
+	var hits []headerHit
+	gap := maxInt(1, m.width-lw-btnW)
+	x := lw + gap
+	for i, b := range btns {
+		if i > 0 {
+			rb.WriteByte(' ')
+			x++
+		}
+		pw := ansi.StringWidth(b.label)
+		if x < m.width {
+			hits = append(hits, headerHit{Kind: b.kind, Label: b.label, StartX: x, EndX: min(m.width, x+pw)})
+		}
+		rb.WriteString(b.style.Render(b.label))
+		x += pw
+	}
+	rb.WriteByte(' ')
+	return padLine(left+strings.Repeat(" ", gap)+rb.String(), m.width), hits
 }
 
 func (m Model) renderJobPanel() []string {
 	var lines []string
 	vis := m.visibleJobCount()
+	off := min(m.jobOffset, maxInt(0, len(m.jobs)-vis))
 	for i := 0; i < vis; i++ {
-		line := m.renderJobLine(m.jobs[m.jobOffset+i])
+		line := m.renderJobLine(m.jobs[off+i])
 		if m.hoverJobLine == i {
 			lines = append(lines, renderHighlightedLine(line, m.width, hoverBgSeq))
 		} else {
 			lines = append(lines, padLine(line, m.width))
 		}
 	}
-	if len(m.jobs) > maxVisibleJobs {
-		more := fmt.Sprintf("··· Jobs %d–%d of %d · Scroll for more", m.jobOffset+1, m.jobOffset+vis, len(m.jobs))
+	if vis > 0 && m.jobPanelLines()-boolToInt(m.cmdActive) > vis {
+		more := fmt.Sprintf("··· Jobs %d–%d of %d · Tap/scroll", off+1, off+vis, len(m.jobs))
 		lines = append(lines, padLine(styleMoreRow.Render(more), m.width))
 	}
 	if m.cmdActive {
-		left := m.renderCmdInput()
-		right := hintItem("↑↓", "Hist") + "  " + hintItem("Tab", "Comp") + "  " + hintItem("^F", "File") + "  " + hintItem("⏎", "Run") + "  " + hintItem("Esc", "Cancel")
-		if ansi.StringWidth(left)+ansi.StringWidth(right)+2 > m.width {
-			right = hintItem("⏎", "Run in "+filepath.Base(m.cwd)) + "  " + hintItem("Esc", "Cancel")
-		}
-		gap := m.width - ansi.StringWidth(left) - ansi.StringWidth(right)
-		if gap >= 2 {
-			left += strings.Repeat(" ", gap) + right
-		}
-		lines = append(lines, padLine(left, m.width))
+		cmdLine, _ := m.computeCmdBar()
+		lines = append(lines, cmdLine)
 	}
 	return lines
 }
 
 func (m Model) renderJobLine(j *job) string {
 	var status, meta string
+	actionBtn := styleFooterMeta.Render("[×]")
 	switch {
 	case !j.done:
 		status = styleJobRunning.Render(spinnerFrames[m.spinnerIdx])
 		meta = m.nowFn().Sub(j.started).Round(time.Second).String()
+		actionBtn = styleToastError.Render("[■]")
 	case j.exitCode == 0:
 		status = styleToastSuccess.Render("✓")
 		meta = j.ended.Sub(j.started).Round(time.Second).String()
@@ -798,11 +940,17 @@ func (m Model) renderJobLine(j *job) string {
 	if j.dir != m.cwd {
 		meta = filepath.Base(j.dir) + " · " + meta
 	}
-	line := status + " " + styleFooterPath.Render(j.command) + styleFooterMeta.Render("  "+meta)
+	left := status + " " + styleFooterPath.Render(j.command) + styleFooterMeta.Render("  "+meta)
 	if j.last != "" {
-		line += styleFooterMeta.Render("  │ ") + j.last
+		left += styleFooterMeta.Render("  │ ") + j.last
 	}
-	return line
+	if m.width < 22 {
+		return left
+	}
+	right := " " + actionBtn + " "
+	rightW := ansi.StringWidth(right)
+	avail := maxInt(1, m.width-rightW)
+	return padLine(left, avail) + right
 }
 
 // padLine truncates s to width cells and pads it with spaces to fill the row.

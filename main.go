@@ -13,7 +13,7 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-var version = "2.1.1"
+var version = "2.1.2"
 
 type cliConfig struct {
 	ShowHelp         bool
@@ -32,6 +32,10 @@ type cliConfig struct {
 	DotfilesSet      bool
 	SortSet          bool
 	ReverseSet       bool
+	SearchFirst      bool
+	SearchFirstSet   bool
+	SearchDepth      int
+	SearchDepthSet   bool
 	TargetDir        string
 	Opts             ListOptions
 }
@@ -88,6 +92,26 @@ func parseArgs(argv []string) (cliConfig, error) {
 			cfg.DirPreview = false
 			cfg.PreviewSet = true
 			continue
+		case "--search-first":
+			cfg.SearchFirst = true
+			cfg.SearchFirstSet = true
+			continue
+		case "--nav-mode", "--no-search-first":
+			cfg.SearchFirst = false
+			cfg.SearchFirstSet = true
+			continue
+		case "--search-depth":
+			if i+1 >= len(argv) {
+				return cfg, fmt.Errorf("flag --search-depth requires a non-negative integer (0-%d)", maxSearchDepth)
+			}
+			n, err := strconv.Atoi(argv[i+1])
+			if err != nil || n < 0 || n > maxSearchDepth {
+				return cfg, fmt.Errorf("invalid search depth %q: must be between 0 and %d", argv[i+1], maxSearchDepth)
+			}
+			cfg.SearchDepth = n
+			cfg.SearchDepthSet = true
+			i++
+			continue
 		case "-a", "-dt", "--dotfiles":
 			cfg.Opts.Dotfiles = true
 			cfg.DotfilesSet = true
@@ -130,6 +154,17 @@ func parseArgs(argv []string) (cliConfig, error) {
 
 		if strings.HasPrefix(arg, "--init=") {
 			cfg.InitShell = strings.TrimPrefix(arg, "--init=")
+			continue
+		}
+
+		if strings.HasPrefix(arg, "--search-depth=") {
+			raw := strings.TrimPrefix(arg, "--search-depth=")
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > maxSearchDepth {
+				return cfg, fmt.Errorf("invalid search depth %q: must be between 0 and %d", raw, maxSearchDepth)
+			}
+			cfg.SearchDepth = n
+			cfg.SearchDepthSet = true
 			continue
 		}
 
@@ -390,6 +425,9 @@ Options:
   -X                       Sort by extension
       --preview            Auto-expand directory previews (default)
       --no-preview         Keep directory previews collapsed by default
+      --search-first       Default to Search-First typing mode (default)
+      --nav-mode           Start in Shortcut/Nav mode (press / to search)
+      --search-depth N     Recursive file search depth 0-10 (default: 4; 0=local)
   -i, --interactive        Force interactive mode
   -p, --print              Force static print mode
       --no-mouse           Disable terminal mouse reporting (mobile/SSH fallback)
@@ -520,6 +558,12 @@ func main() {
 		saveFn = func(p Prefs) error { return SavePrefs(cfgPath, p) }
 	}
 
+	if cfg.SearchFirstSet {
+		prefs.SearchFirst = cfg.SearchFirst
+	}
+	if cfg.SearchDepthSet {
+		prefs.SearchDepth = cfg.SearchDepth
+	}
 	model := NewModelWithPrefs(targetDir, opts, full, depth, dirPreview, prefs, saveFn)
 	progOpts := []tea.ProgramOption{tea.WithAltScreen()}
 	if !cfg.NoMouse {

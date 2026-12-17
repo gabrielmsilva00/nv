@@ -15,24 +15,30 @@ const maxCmdHistory = 50
 // Prefs stores persistent user preferences for nv across sessions.
 // Explicit CLI flags override saved preferences for the current run.
 type Prefs struct {
-	Dotfiles    bool     `json:"dotfiles"`
-	SortBy      string   `json:"sort_by"` // "", "size", "extension"
-	Reverse     bool     `json:"reverse"`
-	DirPreview  bool     `json:"dir_preview"`   // auto-expand folder previews on navigation
-	Full        bool     `json:"full"`          // disable per-folder item capping
-	Depth       int      `json:"depth"`         // recursion depth for -f
-	PrintOnExit bool     `json:"print_on_exit"` // print static tree on commit exit
-	Auth        string   `json:"auth"`          // "auto", "pkexec", "sudo"
-	CmdHistory  []string `json:"cmd_history,omitempty"`
+	Dotfiles        bool     `json:"dotfiles"`
+	SortBy          string   `json:"sort_by"` // "", "size", "extension"
+	Reverse         bool     `json:"reverse"`
+	DirPreview      bool     `json:"dir_preview"`       // auto-expand folder previews on navigation
+	Full            bool     `json:"full"`              // disable per-folder item capping
+	Depth           int      `json:"depth"`             // recursion depth for -f
+	PrintOnExit     bool     `json:"print_on_exit"`     // print static tree on commit exit
+	Auth            string   `json:"auth"`              // "auto", "pkexec", "sudo"
+	SearchFirst     bool     `json:"search_first"`      // default true: type anywhere to filter live
+	SearchDepth     int      `json:"search_depth"`      // recursive search depth (0 = local only, 1..10 = recursive)
+	SearchSkipHeavy bool     `json:"search_skip_heavy"` // default true: skip .git, node_modules, vendor, etc.
+	CmdHistory      []string `json:"cmd_history,omitempty"`
 }
 
 // DefaultPrefs returns nv's out-of-the-box preferences.
 func DefaultPrefs() Prefs {
 	return Prefs{
-		DirPreview:  true,
-		Depth:       2,
-		PrintOnExit: true,
-		Auth:        "auto",
+		DirPreview:      true,
+		Depth:           2,
+		PrintOnExit:     true,
+		Auth:            "auto",
+		SearchFirst:     true,
+		SearchDepth:     defaultSearchDepth,
+		SearchSkipHeavy: true,
 	}
 }
 
@@ -84,6 +90,12 @@ func (p *Prefs) sanitize() {
 		p.Auth = strings.ToLower(p.Auth)
 	default:
 		p.Auth = "auto"
+	}
+	if p.SearchDepth < 0 {
+		p.SearchDepth = 0
+	}
+	if p.SearchDepth > maxSearchDepth {
+		p.SearchDepth = maxSearchDepth
 	}
 	if len(p.CmdHistory) > maxCmdHistory {
 		p.CmdHistory = p.CmdHistory[len(p.CmdHistory)-maxCmdHistory:]
