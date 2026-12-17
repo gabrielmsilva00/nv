@@ -331,16 +331,24 @@ build_from_source() {
 
 fix_shadowed_binaries() {
     local dir candidate target="$INSTALL_DIR/$TOOL"
+    local seen=":"
+    local before_install=true
     local IFS=':'
     for dir in $PATH; do
-        [[ -z "$dir" || "$dir" == "$INSTALL_DIR" ]] && continue
+        [[ -z "$dir" ]] && continue
+        dir="${dir%/}"
+        [[ "$dir" == "${INSTALL_DIR%/}" ]] && { before_install=false; continue; }
+        [[ "$seen" == *":$dir:"* ]] && continue
+        seen="${seen}${dir}:"
         candidate="$dir/$TOOL"
         if [[ -e "$candidate" || -L "$candidate" ]]; then
-            if [[ "$FIX_MODE" == true ]]; then
+            # Auto-remove user-owned stale binaries under $HOME (e.g. ~/.local/bin/nv
+            # shadowing Termux's $PREFIX/bin/nv), or any shadowed binary under --fix.
+            if [[ "$FIX_MODE" == true || ( "$before_install" == true && "$dir" == "$HOME"/* && -w "$dir" ) ]]; then
                 if [[ -w "$dir" ]]; then
-                    rm -f "$candidate" && ok "Removed shadowed/stale binary: $candidate"
+                    rm -f "$candidate" && ok "Removed stale shadowed binary: $candidate"
                 elif command -v sudo >/dev/null 2>&1 && [[ "$ENV_TYPE" != "termux" ]]; then
-                    sudo rm -f "$candidate" && ok "Removed shadowed/stale binary: $candidate"
+                    sudo rm -f "$candidate" && ok "Removed stale shadowed binary: $candidate"
                 else
                     warn "Shadowed binary at $candidate could not be removed automatically (check permissions)."
                 fi

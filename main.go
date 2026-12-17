@@ -284,7 +284,8 @@ func mergePrefs(cfg cliConfig, prefs Prefs) (ListOptions, bool, int, bool) {
 func initShellSnippet(shell string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash", "zsh":
-		return `nv() {
+		return `unalias nv 2>/dev/null || true
+nv() {
   local tmp dir ret tmpbase
   tmpbase="${TMPDIR:-${PREFIX:+$PREFIX/tmp}}"
   if [ -n "$tmpbase" ]; then
